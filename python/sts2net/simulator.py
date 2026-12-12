@@ -1,0 +1,140 @@
+"""Keep games alive between chunks. A checkpoint stores only seeds and legal class indices."""
+
+import hashlib
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import _native, parallel
+from .model import Observation
+
+SEED_SPACE = 1 << 30
+
+
+class Seeds:
+    """Permute each half of the engine's 31-bit seed space without repetition."""
+
+    def __init__(self, seed: int, *, evaluation: bool = False):
+        rng = np.random.default_rng([seed, 0x5EED])
+        self.multiplier = 2 * int(rng.integers(SEED_SPACE // 2)) + 1
+        self.offset = int(rng.integers(SEED_SPACE))
+        self.base = SEED_SPACE if evaluation else 0
+        self.position = 0 if evaluation else parallel.rank()
+        self.stride = 1 if evaluation else parallel.size()
+
+    def next(self) -> int:
+        if self.position >= SEED_SPACE:
+            raise RuntimeError("game seed stream exhausted")
+        number = (self.position * self.multiplier + self.offset) % SEED_SPACE
+        self.position += self.stride
+        return self.base + number
+
+
+def reward(previous: int, completed: int, outcome: str | None) -> float:
+    """Called once per action including its forced follow-ups, before resetting."""
+    if completed < previous or outcome not in (None, "lost", "won"):
+        raise ValueError("invalid game transition")
+    return 0.01 * (completed - previous) + float(outcome == "won")
+
+
+def check(frame: _native.Frame, seed: int) -> None:
+    if frame.outcome not in (None, "won", "lost"):
+        raise RuntimeError(f"simulator {frame.outcome}, seed={seed}: {frame.detail}")
+
+
+@dataclass(slots=True)
+class Lane:
+    seed: int
+    character: int
+    level: int
+    history: list[int]
+    frame: _native.Frame
+    view: Observation
+
+    def record(self) -> dict:
+        return {
+            "seed": self.seed,
+            "character": self.character,
+            "level": self.level,
+            "history": self.history.copy(),
+            "paid": self.frame.completed,
+            "steps": self.frame.steps,
+            "floor": self.frame.floor,
+            "choices": self.frame.choices,
+            "observation": hashlib.sha256(self.frame.data).hexdigest(),
+        }
+
+
+class Games:
+    def __init__(self, seed: int, workers: int):
+        self.batch = _native.Batch(workers)
+        self.seeds = Seeds(seed)
+        self.lanes: dict[int, Lane] = {}
+
+    def _reset(self, starts: list[tuple[int, int, int, int, list[int]]]) -> None:
+        if not starts:
+            return
+        for (slot, seed, ch, level, history), frame in zip(
+            starts, self.batch.reset(starts), strict=True
+        ):
+            check(frame, seed)
+            if frame.outcome is not None:
+                raise RuntimeError(f"no decision at reset for seed {seed}")
+            self.lanes[slot] = Lane(
+                seed, ch, level, history, frame, Observation.decode(frame, ch, level)
+            )
+
+    def activate(self, assignments: list[tuple[int, int, int]]) -> list[int]:
+        starts = []
+        for slot, ch, level in assignments:
+            lane = self.lanes.get(slot)
+            if lane is None:
+                starts.append((slot, self.seeds.next(), ch, level, []))
+            elif (lane.character, lane.level) != (ch, level):
+                raise ValueError("cannot change the character or level of an unfinished game")
+        self._reset(starts)
+        return [slot for slot, _, _ in assignments]
+
+    def observe(self, active: list[int]) -> list[Observation]:
+        return [self.lanes[i].view for i in active]
+
+    def step(
+        self, active: list[int], choices: list[int], stats: dict
+    ) -> tuple[list[float], list[bool]]:
+        frames = self.batch.step(list(zip(active, choices, strict=True)))
+        rewards, ends, starts = [], [], []
+        for i, choice, frame in zip(active, choices, frames, strict=True):
+            lane = self.lanes[i]
+            check(frame, lane.seed)
+            rewards.append(reward(lane.frame.completed, frame.completed, frame.outcome))
+            ends.append(frame.outcome is not None)
+            stats["floors"] += frame.completed - lane.frame.completed
+            stats["forced"] += frame.steps - lane.frame.steps - 1
+            if frame.outcome is None:
+                lane.history.append(choice)
+                lane.frame = frame
+                lane.view = Observation.decode(frame, lane.character, lane.level)
+            else:
+                stats["episodes"] += 1
+                stats["wins"] += int(frame.outcome == "won")
+                starts.append((i, self.seeds.next(), lane.character, lane.level, []))
+        self._reset(starts)
+        return rewards, ends
+
+    def state(self) -> dict:
+        return {
+            "position": self.seeds.position,
+            "lanes": {i: lane.record() for i, lane in self.lanes.items()},
+        }
+
+    def restore(self, state: dict) -> None:
+        self.seeds.position = state["position"]
+        self.lanes.clear()
+        self._reset(
+            [
+                (i, x["seed"], x["character"], x["level"], x["history"].copy())
+                for i, x in state["lanes"].items()
+            ]
+        )
+        if self.state() != state:
+            raise ValueError("simulator replay diverged from checkpoint")

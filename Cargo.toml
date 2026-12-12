@@ -1,0 +1,16 @@
+[package]
+name = "sts2net"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.27", features = ["extension-module", "abi3-py311"] }
+rayon = "1"
+half = "2"
+sts2-e2e = { git = "https://github.com/tfriedel/spire-mentor.git", rev = "bdaa111ffd9ef42c33a8837c19222776d7e8f9e2" }
+sts2-core = { git = "https://github.com/tfriedel/spire-mentor.git", rev = "bdaa111ffd9ef42c33a8837c19222776d7e8f9e2" }

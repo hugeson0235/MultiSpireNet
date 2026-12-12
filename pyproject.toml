@@ -1,0 +1,58 @@
+[build-system]
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "sts2net"
+version = "0.1.0"
+description = "Equal-budget PPO experiments on the Spire Mentor Rust simulator"
+requires-python = ">=3.11,<3.14"
+dependencies = ["numpy==2.2.6", "torch==2.10.0"]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "ruff==0.17.7", "maturin==1.16.0"]
+cpu = ["torch==2.10.0"]
+cuda = ["torch==2.10.0"]
+
+[project.scripts]
+sts2net = "sts2net.cli:main"
+
+[tool.maturin]
+module-name = "sts2net._native"
+python-source = "python"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: additional real-engine and training tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["I", "B", "UP"]
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "rust-toolchain.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "src/*.rs" },
+]
+conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cuda", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
