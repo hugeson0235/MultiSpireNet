@@ -66,10 +66,14 @@ The default implementation runs in a single process. With torchrun, replicas spl
 Use a synchronous Rust batch through PyO3 with PyTorch inference. Worker count, concurrent environments and device are runtime settings. Logical chunks need not run simultaneously. Check deterministic replay, legal actions, observation visibility, floor credit and checkpoint recovery before benchmarking throughput.
 
 $$
-r_t=0.01\,\Delta F_t+\mathbf{1}\{\text{run won on this transition}\}.
+r_t=0.01\,\Delta F_t+0.10\,\Delta B_t+\mathbf{1}\{\text{run won on this transition}\}.
 $$
 
-Credit each newly completed floor once per run, including noncombat rooms. The upstream floor counter increments on entry. Pay when returning to the map, moving past a room during forced actions, or winning. Death in the current room earns no floor credit for that room. Credit victory once. Preserve the paid milestones across pauses and restores. No extra rewards for HP, kills, bosses, elites or death. Keep the coefficients constant.
+Count each newly completed floor ($\Delta F_t$) once, including noncombat rooms. The upstream floor counter increments on entry. Pay when returning to the map, moving past a room during forced actions, or winning. Death in the current room earns no floor credit for that room.
+
+Count each defeated boss encounter ($\Delta B_t$) once, as soon as the fight is won. Both Act 3 fights at A10 count separately. Entering a boss room, losing the fight or collecting loot earns no boss bonus. Credit victory once per run. The final boss, floor and victory together pay +1.11.
+
+Preserve floor and boss counts across pauses and restores. Keep the coefficients constant. HP, individual enemy kills, elites and death earn no additional reward.
 
 ## Model and optimization
 

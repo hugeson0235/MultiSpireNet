@@ -7,11 +7,13 @@ Train a Transformer with PPO on solo Slay the Spire 2 runs through [Spire Mentor
 | Model | 26,095,297 parameters, width 512, 8 layers, 8 heads |
 | Training decisions | 999,997,440 total, 166,666,240 per character |
 | Curriculum | A0 to A10, degree-10 Bernstein blend over the entire budget |
-| Reward | +0.01 per completed floor and +1 per victory |
+| Reward | +0.01 per completed floor, +0.10 per defeated boss and +1 per run victory |
 | Rollout | 32 groups × 6 lanes × 128 decisions, 40,690 updates |
 | Primary evaluation | Greedy A10 win rate on held-out seeds |
 
 A decision means a choice between at least two legal action classes. The engine resolves forced actions, and their rewards go to the preceding choice. Reusing samples in PPO leaves the decision count unchanged.
+
+Each boss encounter pays once on defeat, including both Act 3 bosses at A10. The final boss, floor and victory rewards add up to **+1.11**. The boss bonus can arrive before the floor reward if there are post-combat choices.
 
 The [specification](SPECIFICATION.md) covers the optional 21-policy comparison, the reward ledger, curriculum and model sizes. The [budget notes](docs/budget.md) explain time estimates and reference experiments.
 
@@ -77,10 +79,10 @@ For one GPU, replace the torchrun prefix through `-m sts2net` with `sts2net`. Us
 ### What gets saved
 
 - `experiment.json` and `levels.npy` record one configuration and schedule for the whole comparison. The training seed and budget determine the schedule before the first decision.
-- `large/generalist/metrics.jsonl` records global training decisions, Ascension counts, optimizer samples, completed floors, wins and timing. The throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
-- `large/generalist/latest.pt` is written atomically after the first update, every 50 updates by default and at a requested stop. It contains model and optimizer weights, the schedule and position, and each process's random state and unfinished games. Replaying seeds and action histories must reproduce each observation digest, floor credit and step count.
+- `large/generalist/metrics.jsonl` records global training decisions, Ascension counts, optimizer samples, completed floors, defeated bosses, wins and timing. The throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
+- `large/generalist/latest.pt` is written atomically after the first update, every 50 updates by default and at a requested stop. It contains model and optimizer weights, reward coefficients, the schedule and position, and each process's random state and unfinished games. Replaying seeds and action histories must reproduce each observation digest, floor and boss counts and step count.
 
-Resume with the same build, options, process count, device type, PyTorch thread count and package versions. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
+Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Checkpoints from before the boss bonus still work for evaluation. Start a new training directory to use the new rewards. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
 
 ## Evaluate and compare
 

@@ -14,7 +14,7 @@ import torch
 from torch.nn.parallel import DistributedDataParallel
 
 from . import parallel
-from .experiment import ENGINE, Config, decisions_by_level, digest, plan
+from .experiment import ENGINE, REWARDS, Config, decisions_by_level, digest, plan
 from .model import Policy
 from .ppo import collect, optimize
 from .simulator import Games
@@ -139,6 +139,7 @@ class Trainer:
             "format": FORMAT,
             "config": asdict(self.config),
             "engine": ENGINE,
+            "rewards": REWARDS,
             "versions": versions(),
             "device": self.device.type,
             "threads": torch.get_num_threads(),
@@ -156,6 +157,8 @@ class Trainer:
 
     def resume(self, path: Path) -> None:
         data = load(path)
+        if data.get("rewards") != REWARDS:
+            raise ValueError("resume requires the same reward coefficients")
         if data["config"] != asdict(self.config) or data["schedule_sha256"] != digest(self.levels):
             raise ValueError("resume requires the same budget, policy and curriculum")
         if not np.array_equal(data["schedule"].numpy(), self.levels):

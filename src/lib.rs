@@ -7,7 +7,11 @@ use std::{
     collections::{HashMap, HashSet},
     panic::{catch_unwind, AssertUnwindSafe},
 };
-use sts2_core::{run_manager::Phase, GameVersion};
+use sts2_core::{
+    run_manager::{Phase, RunManager},
+    runstate::RoomType,
+    GameVersion,
+};
 use sts2_e2e::{
     build,
     env::{self, E2eEnv, Step},
@@ -23,6 +27,7 @@ struct Frame {
     choices: usize,
     floor: i32,
     completed: i32,
+    bosses: usize,
     steps: u64,
     outcome: Option<String>,
     detail: Option<String>,
@@ -39,6 +44,23 @@ struct Game {
 // entered another room by the time the next choice is exposed.
 fn cleared(entered: i32, at_map: bool, won: bool) -> i32 {
     (entered - i32::from(!(at_map || won))).max(0)
+}
+
+// History records room entry and persists across acts and forced moves. A won
+// fight counts immediately, even while its floor is still on the reward screen.
+fn defeated_bosses(run: &RunManager, completed: i32) -> usize {
+    let state = &run.run_state;
+    let through = if run.combat.as_ref().is_some_and(|fight| fight.player_won) {
+        state.total_floor
+    } else {
+        completed
+    };
+    state
+        .map_point_history
+        .iter()
+        .take(through as usize)
+        .filter(|room| room.room_type == RoomType::Boss)
+        .count()
 }
 
 impl Game {
@@ -78,6 +100,7 @@ impl Game {
             frame.outcome.as_deref() == Some("won"),
         ));
         frame.completed = self.completed;
+        frame.bosses = defeated_bosses(self.env.rm(), frame.completed);
         Ok(frame)
     }
 
@@ -87,6 +110,7 @@ impl Game {
             choices: 0,
             floor: self.env.rm().run_state.total_floor,
             completed: self.completed,
+            bosses: 0,
             steps: self.env.driver().steps(),
             outcome: None,
             detail: None,
@@ -246,7 +270,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::cleared;
+    use super::{build, cleared, defeated_bosses, env, RoomType, BUILD};
+    use sts2_core::{
+        map::{MapCoord, MapPointType},
+        CombatState,
+    };
 
     #[test]
     fn credit_on_exit_or_win_even_after_forced_moves() {
@@ -255,5 +283,27 @@ mod tests {
         assert_eq!(cleared(1, true, false), 1);
         assert_eq!(cleared(2, false, false), 1);
         assert_eq!(cleared(2, false, true), 2);
+    }
+
+    #[test]
+    fn consecutive_boss_rooms_each_count_once() {
+        let _scope = build::Scope::enter(BUILD);
+        let mut run = env::new_run_for(42, env::characters_for(BUILD)[0], 10);
+        for (row, previous) in [(14, 0), (15, 1)] {
+            assert!(run.run_state.add_visited_coord(
+                MapCoord::new(3, row),
+                Some(MapPointType::Boss),
+                Some(RoomType::Boss),
+            ));
+            run.combat = Some(CombatState::default());
+            let entered = run.run_state.total_floor;
+            assert_eq!(defeated_bosses(&run, entered - 1), previous);
+            let combat = run.combat.as_mut().unwrap();
+            combat.is_over = true;
+            combat.player_won = true;
+            assert_eq!(defeated_bosses(&run, entered - 1), previous + 1);
+            run.combat = None;
+            assert_eq!(defeated_bosses(&run, entered), previous + 1);
+        }
     }
 }

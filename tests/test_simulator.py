@@ -50,28 +50,64 @@ def test_turning_rooms_into_rewards_once():
     assert reward(1, 2, None) == 0.01
     assert reward(1, 1, "lost") == 0
     assert reward(1, 3, "won") == 1.02
+    assert reward(15, 16, None, 1) == pytest.approx(0.11)
+    assert reward(45, 46, "won", 1) == pytest.approx(1.11)
+    assert reward(0, 45, "won", 3) == pytest.approx(1.75)
+    assert reward(0, 46, "won", 4) == pytest.approx(1.86)
     with pytest.raises(ValueError):
         reward(0, 1, "error")
     with pytest.raises(ValueError):
         reward(2, 0, None)
+    with pytest.raises(ValueError):
+        reward(1, 1, None, -1)
 
 
-def test_death_does_not_pay_for_entering_last_room():
-    b = _native.Batch(1)
-    f = b.reset([(0, 50, 0, 0, [])])[0]
+def test_boss_defeat_paid_once_across_reward_screen_and_restore():
+    # Defect seed 19 beats the first boss by always choosing class zero.
+    games = Games(0, 1)
+    games._reset([(0, 19, 2, 0, [])])
+    stats = Counter()
     total = 0.0
-    entered = False
-    for step in range(500):
-        new = b.step([(0, step % f.choices)])[0]
-        total += reward(f.completed, new.completed, new.outcome)
-        if new.floor > f.floor and new.completed < new.floor:
-            entered = True
+    for _ in range(160):
+        (value,), (ended,) = games.step([0], [0], stats)
+        assert not ended
+        total += value
+        if stats["bosses"]:
+            break
+    frame = games.lanes[0].frame
+    assert (frame.floor, frame.completed, frame.bosses) == (16, 15, 1)
+    assert value == pytest.approx(0.10)
+    assert total == pytest.approx(0.25)
+
+    saved = games.state()
+    restored = Games(0, 1)
+    restored.restore(saved)
+    for _ in range(3):
+        rewards, ends = games.step([0], [0], stats)
+        assert (rewards, ends) == restored.step([0], [0], Counter())
+        total += rewards[0]
+    assert games.lanes[0].frame.floor == 17
+    assert stats["bosses"] == 1
+    assert total == pytest.approx(0.26)
+    saved["lanes"][0]["bosses"] = 0
+    with pytest.raises(ValueError, match="replay diverged"):
+        restored.restore(saved)
+
+
+def test_death_in_boss_room_pays_neither_boss_nor_floor():
+    b = _native.Batch(1)
+    f = b.reset([(0, 16, 4, 0, [])])[0]
+    total = 0.0
+    for _ in range(160):
+        new = b.step([(0, 0)])[0]
+        assert new.bosses == 0
+        total += reward(f.completed, new.completed, new.outcome, new.bosses - f.bosses)
         f = new
         if f.outcome:
             break
-    assert f.outcome == "lost" and entered
-    assert f.completed == f.floor - 1
-    assert total == pytest.approx(f.completed * 0.01)
+    assert f.outcome == "lost" and f.floor == 16
+    assert f.completed == 15
+    assert total == pytest.approx(0.15)
 
 
 def test_parallel_replay_and_floor_ledger():

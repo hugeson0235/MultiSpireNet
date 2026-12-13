@@ -14,6 +14,7 @@ from .model import SIZES
 CHARACTERS = tuple(_native.CHARACTERS)
 POLICIES = (*CHARACTERS, "generalist")
 DEFAULT_BUDGET = 999_997_440
+REWARDS = {"floor": 0.01, "boss": 0.10, "win": 1.0}
 ENGINE = {
     "game": _native.GAME_VERSION,
     "revision": _native.ENGINE_REV,
@@ -92,6 +93,7 @@ def plan(config: Config, root: Path) -> np.ndarray:
     levels = curriculum(config)
     metadata = {
         "engine": ENGINE,
+        "rewards": REWARDS,
         "config": config.common,
         "schedule_sha256": digest(levels),
         "decisions_by_level": decisions_by_level(config, levels),

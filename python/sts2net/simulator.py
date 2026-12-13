@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import _native, parallel
+from .experiment import REWARDS
 from .model import Observation
 
 SEED_SPACE = 1 << 30
@@ -30,11 +31,15 @@ class Seeds:
         return self.base + number
 
 
-def reward(previous: int, completed: int, outcome: str | None) -> float:
+def reward(previous: int, completed: int, outcome: str | None, bosses_defeated: int = 0) -> float:
     """Called once per action including its forced follow-ups, before resetting."""
-    if completed < previous or outcome not in (None, "lost", "won"):
+    if completed < previous or bosses_defeated < 0 or outcome not in (None, "lost", "won"):
         raise ValueError("invalid game transition")
-    return 0.01 * (completed - previous) + float(outcome == "won")
+    return (
+        REWARDS["floor"] * (completed - previous)
+        + REWARDS["boss"] * bosses_defeated
+        + REWARDS["win"] * (outcome == "won")
+    )
 
 
 def check(frame: _native.Frame, seed: int) -> None:
@@ -58,6 +63,7 @@ class Lane:
             "level": self.level,
             "history": self.history.copy(),
             "paid": self.frame.completed,
+            "bosses": self.frame.bosses,
             "steps": self.frame.steps,
             "floor": self.frame.floor,
             "choices": self.frame.choices,
@@ -106,9 +112,11 @@ class Games:
         for i, choice, frame in zip(active, choices, frames, strict=True):
             lane = self.lanes[i]
             check(frame, lane.seed)
-            rewards.append(reward(lane.frame.completed, frame.completed, frame.outcome))
+            bosses = frame.bosses - lane.frame.bosses
+            rewards.append(reward(lane.frame.completed, frame.completed, frame.outcome, bosses))
             ends.append(frame.outcome is not None)
             stats["floors"] += frame.completed - lane.frame.completed
+            stats["bosses"] += bosses
             stats["forced"] += frame.steps - lane.frame.steps - 1
             if frame.outcome is None:
                 lane.history.append(choice)

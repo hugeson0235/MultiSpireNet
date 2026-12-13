@@ -51,6 +51,7 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path):
     levels = curriculum(cfg)
     trainer = Trainer(cfg, levels, CPU, 1)
     first = trainer.train_one()
+    assert first["bosses"] == 0
     assert first["optimizer_samples"] == cfg.epochs * 72
     assert first["decisions"] == sum(first["decisions_by_level"]) == 72
     checkpoint = tmp_path / "state.pt"
@@ -68,6 +69,11 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path):
     with pytest.raises(ValueError, match="same budget"):
         Trainer(other, curriculum(other), CPU, 1).resume(checkpoint)
     data = load(checkpoint)
+    assert data.pop("rewards") == {"floor": 0.01, "boss": 0.10, "win": 1.0}
+    torch.save(data, checkpoint)
+    with pytest.raises(ValueError, match="reward"):
+        resumed.resume(checkpoint)
+    assert load_policy(checkpoint, CPU)[1] == cfg
     data["engine"]["game"] = "other"
     torch.save(data, checkpoint)
     with pytest.raises(ValueError, match="engine"):
