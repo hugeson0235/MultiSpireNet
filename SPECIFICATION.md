@@ -2,7 +2,7 @@
 
 **Question.** Under equal training decision budgets, how does Transformer size affect the performance of character specialists and a shared generalist in solo Slay the Spire 2?
 
-**Current build.** Use game v0.114.0 through [Spire Mentor at bdaa111](https://github.com/tfriedel/spire-mentor/tree/bdaa111ffd9ef42c33a8837c19222776d7e8f9e2). The Rust adapter selects this build on every worker. The checkpoint includes the revision, core and tokenizer source hashes, observation and action schema, framework versions, optimizer, model and rollout state. Keep the engine and dependency locks fixed throughout a comparison.
+**Current build.** Use game v0.115.0 through [Spire Mentor at afe80c5](https://github.com/tfriedel/spire-mentor/tree/afe80c52af115e71fb256d9357bad2a326ea2c2d). The Rust adapter selects this build on every worker. The checkpoint includes the revision, core and tokenizer source hashes, observation and action schema, framework versions, optimizer, model and rollout state. Keep the engine and dependency locks fixed throughout a comparison.
 
 **First run.** Large generalist (Mixed), trained from scratch. This run measures how one shared model performs across the six characters. A size or specialization comparison requires the additional policies below. The CLI starts one selected policy per invocation.
 
@@ -113,4 +113,6 @@ A missing, failed or capped run leaves its paired comparison incomplete. For A10
 
 ## Build changes
 
-Upgrade to v0.115.0 only after Spire Mentor supports that build in both the Rust simulator and the end-to-end driver for all six characters. Update the Cargo pins, build selection and feature contract together, re-run the verification suite and start a separate output directory. Keep the v0.114.0 results identifiable and never continue a run across builds.
+Use a separate experiment directory for v0.115.0. Spire Mentor keeps the v0.114.0 vocabulary and feature layout and selects the v0.115.0 card types and hit counts. The adapter therefore retains its observation and action schema. Keep v0.114.0 checkpoints and results with their original engine. Never resume or compare runs across builds.
+
+For future upgrades, verify that the simulator and end-to-end driver support all six characters. Update the Cargo pins and build selection, check the feature layout and run the full verification suite before training.

@@ -18,7 +18,7 @@ use sts2_e2e::{
     tokens::{self, TokCache},
 };
 
-const BUILD: GameVersion = GameVersion::V0_114_0;
+const BUILD: GameVersion = GameVersion::V0_115_0;
 type Start = (usize, i64, usize, u8, Vec<usize>);
 
 #[pyclass(frozen, get_all, module = "sts2net._native")]
@@ -275,6 +275,19 @@ mod tests {
         map::{MapCoord, MapPointType},
         CombatState,
     };
+
+    #[test]
+    fn all_six_characters_use_the_pinned_simulator_build() {
+        let _scope = build::Scope::enter(BUILD);
+        assert_eq!(build::resolve(Some("v0.115.0")), Ok(BUILD));
+        assert_eq!(env::characters_for(BUILD).len(), 6);
+        for character in 0..6 {
+            let game = super::Game::new(42, character, 10);
+            let run = game.env.rm();
+            assert_eq!(run.game_version, BUILD);
+            assert_eq!(run.run_state.game_version, BUILD);
+        }
+    }
 
     #[test]
     fn credit_on_exit_or_win_even_after_forced_moves() {

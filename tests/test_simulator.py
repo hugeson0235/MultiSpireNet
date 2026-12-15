@@ -9,8 +9,8 @@ from sts2net.simulator import Games, reward
 
 
 def test_real_engine_all_66_settings():
-    assert ENGINE["game"] == "v0.114.0"
-    assert ENGINE["revision"] == "bdaa111ffd9ef42c33a8837c19222776d7e8f9e2"
+    assert ENGINE["game"] == "v0.115.0"
+    assert ENGINE["revision"] == "afe80c52af115e71fb256d9357bad2a326ea2c2d"
     assert CHARACTERS == ("ironclad", "silent", "defect", "regent", "necrobinder", "fool")
     batch = _native.Batch(2)
     frames = batch.reset([(i, 100 + i, i // 11, i % 11, []) for i in range(66)])
