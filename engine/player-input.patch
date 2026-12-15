@@ -1,0 +1,186 @@
+--- a/src/run_manager.rs
++++ b/src/run_manager.rs
+@@ -3884,5 +3884,6 @@
+         let mut selection: smallvec::SmallVec<[u8; 4]> = smallvec::SmallVec::new();
+         if let Some(i) = option {
+-            let Ok(i_u8) = u8::try_from(i) else {
++            let Some(i_u8) = self.combat.as_mut()
++                .and_then(|state| crate::player_input::slot(state, i)) else {
+                 return ActionResult::InvalidForPhase;
+             };
+@@ -7611,5 +7612,5 @@
+         }
+         if rs.cook_select_open {
+-            return rs.deck_select_picked.is_empty();
++            return true;
+         }
+         self.phase == Phase::RestSite
+@@ -7780,20 +7781,11 @@
+                 return ActionResult::InvalidForPhase;
+             }
+-            if pc.options.get(idx).is_none() {
++            // Smith always picks one card. Check the same bounds without
++            // narrowing an index into a potentially very large master deck.
++            if idx >= pc.options.len() || pc.min_select > 1 || pc.max_select < 1 {
+                 return ActionResult::InvalidForPhase;
+             }
+         }
+-        let Ok(idx_u8) = u8::try_from(idx) else {
+-            return ActionResult::InvalidForPhase;
+-        };
+-        // resolve_pending_card_choice validates bounds + duplicates,
+-        // clears the slot on success, and returns the chosen options.
+-        if self
+-            .run_state
+-            .resolve_pending_card_choice(&[idx_u8])
+-            .is_none()
+-        {
+-            return ActionResult::InvalidForPhase;
+-        }
++        self.run_state.pending_choice = None;
+         // Upgrade the SPECIFIC deck instance the pick refers to: the Smith
+         // pending_choice options are built 1:1 from `upgradable_deck_cards()`
+--- a/src/combat_loop.rs
++++ b/src/combat_loop.rs
+@@ -13229,5 +13229,5 @@
+     }
+     #[allow(clippy::cast_possible_truncation)]
+-    let next = (0..pc.options.len() as u8)
++    let next = (0..u8::try_from(pc.options.len()).unwrap_or(u8::MAX))
+         .find(|i| !pc.picked.contains(i))
+         .unwrap_or(0u8);
+@@ -13240,9 +13240,19 @@
+     // its FINALIZE), so it gets more headroom; it is still only a guard
+     // against a pathological self-reopening choice.
+-    let bound = if state.vakuu_selector { 64 } else { 16 };
+-    for _ in 0..bound {
+-        if state.pending_choice.is_none() {
++    let mut remaining = if state.vakuu_selector { 64 } else { 16 };
++    while state.pending_choice.is_some() {
++        if !state.vakuu_selector
++            && !state.is_over && !combat_is_ending(state) && choice_prompts_player(state)
++        {
++            if let Some(selection) = crate::player_input::answer(state) {
++                let _ = crate::resolve_choice_action(state, &selection, false);
++                continue;
++            }
++        }
++        // The old safety bound only counts internal engine resolutions.
++        if remaining == 0 {
+             return;
+         }
++        remaining -= 1;
+         // The auto-play loop runs entirely inside one `apply()`, so a choice
+         // opened mid-loop can never surface to the harness between collected
+@@ -13296,5 +13306,5 @@
+                     // Append the lowest-index option not yet picked.
+                     #[allow(clippy::cast_possible_truncation)]
+-                    let next = (0..pc.options.len() as u8)
++                    let next = (0..u8::try_from(pc.options.len()).unwrap_or(u8::MAX))
+                         .find(|i| !pc.picked.contains(i))
+                         .unwrap_or(0u8);
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8899,5 +8899,5 @@
+             && !pc.can_skip
+             && pc.min_select >= 1
+-            && (pc.options.len() as u8) <= pc.min_select;
++            && pc.options.len() <= usize::from(pc.min_select);
+         self.pending_choice = Some(pc);
+         if auto {
+@@ -8914,5 +8914,5 @@
+         &mut self,
+         kind: ChoiceKind,
+-        mut options: Vec<ChoiceOption>,
++        options: Vec<ChoiceOption>,
+         min_select: u8,
+         max_select: u8,
+@@ -8957,21 +8957,6 @@
+             crate::hooks::end_player_attack_command(self, card);
+         }
+-        // Bead `sts2-rs-ve0oq`: PendingChoice indexes options with a
+-        // `u8`, so anything past slot 255 is unreachable. Truncate the
+-        // options vec to match before storing so the visible-options
+-        // length and the index space agree (the prior code silently
+-        // capped only `max_select` via `u8::try_from(...).unwrap_or(u8::MAX)`,
+-        // leaving the trailing entries in the vec but unselectable).
+-        // No production caller offers >255 options today; the
+-        // debug_assert flags any regression in test builds.
+-        debug_assert!(
+-            u8::try_from(options.len()).is_ok(),
+-            "PendingChoice options exceed u8 index space ({} > 255) — truncating",
+-            options.len(),
+-        );
+-        if options.len() > usize::from(u8::MAX) {
+-            options.truncate(usize::from(u8::MAX));
+-        }
+-        let len_u8 = u8::try_from(options.len()).expect("len capped at 255 above");
++        // Bound the number of simultaneous picks, never the offer itself.
++        let len_u8 = u8::try_from(options.len()).unwrap_or(u8::MAX);
+         let max_clamped = max_select.min(len_u8).max(1);
+         let min_clamped = min_select.min(max_clamped);
+@@ -17780,15 +17765,7 @@
+     }
+     if let Some(pc) = state.pending_choice.as_ref() {
+-        // Option indices travel as `u8` (`Action::ResolveChoice`,
+-        // `PendingChoice::picked`), so the `i as u8` narrowings below would
+-        // alias option 256 onto option 0 and make every option past 255
+-        // unpickable. C# `CardSelectCmd` has no such cap; only a harness-built
+-        // pile (the act23 invincible walk's 100k-HP fights, where Anger fills
+-        // the discard pile) reaches it. Fail loudly rather than alias.
+-        debug_assert!(
+-            pc.options.len() <= usize::from(u8::MAX) + 1,
+-            "pending choice has {} options; u8 option indices cap it at 256",
+-            pc.options.len()
+-        );
++        // The tokenizer consumes one row per card. On wide offers the
++        // adapter restores the full indices from this exact iteration order
++        // before presenting any action or accepting a choice.
+         // Bead sts2-rs-419n: enumerate one `ResolveChoice` per legal
+         // selection. For single-pick choices (Headbutt's `PutBack`),
+@@ -17810,5 +17787,5 @@
+             for i in 0..pc.options.len() {
+                 let mut sel: SmallVec<[u8; 4]> = SmallVec::new();
+-                sel.push(i as u8);
++                sel.push(u8::try_from(i).unwrap_or(u8::MAX));
+                 out.push(Action::ResolveChoice { selection: sel });
+             }
+@@ -17862,10 +17839,10 @@
+                 #[allow(clippy::cast_possible_truncation)]
+                 for i in 0..pc.options.len() {
+-                    let idx = i as u8;
+-                    if pc.picked.contains(&idx) {
++                    let idx = u8::try_from(i);
++                    if idx.is_ok_and(|slot| pc.picked.contains(&slot)) {
+                         continue;
+                     }
+                     let mut sel: SmallVec<[u8; 4]> = SmallVec::new();
+-                    sel.push(idx);
++                    sel.push(idx.unwrap_or(u8::MAX));
+                     out.push(Action::ResolveChoice { selection: sel });
+                 }
+--- a/src/runstate.rs
++++ b/src/runstate.rs
+@@ -4923,5 +4923,5 @@
+         &mut self,
+         kind: crate::ChoiceKind,
+-        mut options: Vec<crate::ChoiceOption>,
++        options: Vec<crate::ChoiceOption>,
+         min_select: u8,
+         max_select: u8,
+@@ -4934,13 +4934,6 @@
+             return false;
+         }
+-        debug_assert!(
+-            u8::try_from(options.len()).is_ok(),
+-            "RunState::request_card_choice options exceed u8 index space ({} > 255)",
+-            options.len(),
+-        );
+-        if options.len() > usize::from(u8::MAX) {
+-            options.truncate(usize::from(u8::MAX));
+-        }
+-        let len_u8 = u8::try_from(options.len()).expect("len capped at 255 above");
++        // Bound the number of simultaneous picks, never the offer itself.
++        let len_u8 = u8::try_from(options.len()).unwrap_or(u8::MAX);
+         let max_clamped = max_select.min(len_u8).max(1);
+         let min_clamped = min_select.min(max_clamped);

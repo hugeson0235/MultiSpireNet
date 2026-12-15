@@ -499,7 +499,6 @@ dependencies = [
 [[package]]
 name = "sts2-core"
 version = "0.0.1"
-source = "git+https://github.com/tfriedel/spire-mentor.git?rev=afe80c52af115e71fb256d9357bad2a326ea2c2d#afe80c52af115e71fb256d9357bad2a326ea2c2d"
 dependencies = [
  "ahash",
  "arc-swap",

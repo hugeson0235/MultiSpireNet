@@ -1,6 +1,6 @@
 //! Expose the run manager's choices without running the upstream student driver.
 //! The tokenizer accepts singleton classes, so every action retains its own index.
-use serde_json::Value;
+use serde_json::{json, Value};
 use sts2_core::run_manager::{Phase, RunManager};
 use sts2_e2e::{
     contracts::{self, ak, dt, Selection},
@@ -9,18 +9,24 @@ use sts2_e2e::{
 };
 use sts2_wire::emit::{names::phase_str, run_manager as wire};
 
-use crate::combat;
+use crate::{combat, Pending};
 
 // Spare IDs in the pinned tokenizer. Kinds are categories, not action indices.
 const REROLL: u8 = 64;
 const CONFIRM: u8 = 65;
 pub const SPHERE_SMALL: u8 = 66;
 pub const SPHERE_BIG: u8 = 67;
+const FINISH_ENCHANT: u8 = 68;
+const CANCEL_ABANDON: u8 = 69;
+const CONFIRM_ABANDON: u8 = 70;
 const SPHERE: u8 = 42;
+const ABANDON: u8 = 43;
 
 pub fn configure(run: &mut RunManager) {
     let state = &mut run.run_state;
     state.reward_screen = true;
+    state.card_reward_skip_returns = true;
+    state.deck_select_screens = true;
     state.ooc_potion_actions = true;
     state.card_reward_reroll = true;
     state.crystal_sphere_digger = false;
@@ -30,6 +36,24 @@ pub fn configure(run: &mut RunManager) {
     state.offer_abandon_run_options = true;
     state.smith_single_card_screen = true;
     state.architect_epilogue = true;
+}
+
+// The engine treats choosing Double Down as accepting its confirmation.
+// Leave the event page intact until the player answers the modal.
+pub fn opens_abandon_popup(rm: &RunManager, action: &Value) -> bool {
+    if rm.run_state.current_event != Some(sts2_core::events::EventId::Trial)
+        || action["action"] != "event_choice"
+    {
+        return false;
+    }
+    let Some(idx) = action["idx"].as_u64() else {
+        return false;
+    };
+    wire::event_options(rm).is_some_and(|options| {
+        options
+            .get(idx as usize)
+            .is_some_and(|(id, _)| id == "double_down")
+    })
 }
 
 // Execution uses the engine's original order. The tokenizer only sees the public
@@ -61,15 +85,30 @@ pub fn current(
     log: &mut IntentLog,
     step: usize,
     grant_picks: i64,
+    pending: Option<&Pending>,
 ) -> Result<Prompt, String> {
+    match pending {
+        Some(Pending::Abandon(_)) => {
+            let buttons = vec![
+                json!({"action":"cancel_abandon"}),
+                json!({"action":"confirm_abandon"}),
+            ];
+            return Ok(Prompt {
+                decision: outside_combat(rm, buttons, step, grant_picks)?,
+                discards: Vec::new(),
+            });
+        }
+        Some(Pending::Inline(_)) => {
+            return Ok(Prompt {
+                decision: combat::decision(rm, log, step)?,
+                discards: Vec::new(),
+            });
+        }
+        None => {}
+    }
     if rm.phase() == Phase::Event {
         sts2_content::events::dispatch::bind_pending_event_callback(&mut rm.run_state);
         rm.open_fake_merchant_if_bound();
-    }
-    if let Some(state) = &rm.combat {
-        if rm.phase() == Phase::Combat {
-            combat::check_indices(state)?;
-        }
     }
     let Value::Array(actions) = wire::available_actions(rm) else {
         return Err("invalid engine action list".into());
@@ -87,6 +126,16 @@ pub fn current(
     }
     if rm.phase() != Phase::Combat {
         *log = IntentLog::new();
+    }
+    let mut actions = actions;
+    if actions[0]["action"] == "enchant_deck_card"
+        && rm
+            .run_state
+            .pending_deck_enchants
+            .first()
+            .is_some_and(|entry| entry.optional)
+    {
+        actions.push(json!({"action":"finish_enchant"}));
     }
     let decision = outside_combat(rm, actions, step, grant_picks)?;
     Ok(Prompt {
@@ -107,7 +156,11 @@ fn outside_combat(
     let confirm = actions
         .last()
         .is_some_and(|a| a["action"] == "confirm_deck_selection");
-    let surface = if confirm {
+    let finish = actions
+        .last()
+        .is_some_and(|a| a["action"] == "finish_enchant");
+    let abandon = actions[0]["action"] == "cancel_abandon";
+    let surface = if confirm || finish {
         Some("card-pick")
     } else if sphere {
         None
@@ -129,6 +182,9 @@ fn outside_combat(
     for a in &actions {
         let kind = match a["action"].as_str() {
             Some("reroll_card_reward") => REROLL,
+            Some("finish_enchant") => FINISH_ENCHANT,
+            Some("cancel_abandon") => CANCEL_ABANDON,
+            Some("confirm_abandon") => CONFIRM_ABANDON,
             Some("confirm_deck_selection") => CONFIRM,
             Some("crystal_sphere_click") if a["big"] == true => SPHERE_BIG,
             Some("crystal_sphere_click") => SPHERE_SMALL,
@@ -136,7 +192,11 @@ fn outside_combat(
         };
         kinds.push(kind);
     }
-    let dtype = if sphere {
+    let dtype = if abandon {
+        ABANDON
+    } else if finish {
+        dt::CARD_ENCHANT
+    } else if sphere {
         SPHERE
     } else if claws {
         dt::CARD_TRANSFORM
@@ -164,6 +224,18 @@ fn outside_combat(
             min: 0,
             max: sel.max_count as i64,
             picked: sel.selected.len() as i64,
+            can_skip: true,
+        }
+    } else if finish {
+        Selection {
+            min: 0,
+            max: rm
+                .run_state
+                .pending_deck_enchants
+                .iter()
+                .take_while(|e| e.optional)
+                .count() as i64,
+            picked: 0,
             can_skip: true,
         }
     } else if confirm {

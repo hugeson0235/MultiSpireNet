@@ -15,13 +15,13 @@ Each player prompt counts as one training decision, including a prompt with only
 
 Training tracks boss defeats as a metric. Clearing a boss floor earns the usual +0.01. The final floor and victory together earn **+1.01**.
 
-The policy learns when to take rewards, reroll or end a turn. The encoder still supplies [derived features](SPECIFICATION.md#inductive-bias), including damage previews and route statistics. The floor bonus and the order of difficulties also shape learning.
+The policy decides when to take rewards, reopen offers, cancel selections, reroll or end a turn. A greedy policy can loop indefinitely by opening and closing the same offer. The encoder still supplies [derived features](SPECIFICATION.md#inductive-bias), including damage previews and route statistics. The floor bonus and the order of difficulties also shape learning.
 
 [Experiment specification](SPECIFICATION.md) · [한국어 상세 명세](docs/specification.ko.md) · [Compute budget](docs/budget.md) · [Related work](docs/related-work.md)
 
 ## Install
 
-Use Python 3.11–3.13, [uv](https://docs.astral.sh/uv/), Git, a C linker and [rustup](https://rustup.rs/). Rustup reads the pinned toolchain from `rust-toolchain.toml`. The first build fetches the simulator from GitHub and compiles the native extension.
+Use Python 3.11–3.13, [uv](https://docs.astral.sh/uv/), Git, a C linker and [rustup](https://rustup.rs/). Rustup reads the pinned toolchain from `rust-toolchain.toml`. The first build fetches the simulator from GitHub. The [build script](engine/build.rs) verifies the pinned core, copies it into the build directory and applies the [player input patch](engine/player-input.patch) there. The Cargo checkout stays unchanged. For a vendored build, set `STS2_CORE_SOURCE` to the matching `sts2-core` directory.
 
 ```bash
 # CPU development and inference
@@ -84,7 +84,7 @@ For one GPU, replace the torchrun prefix through `-m sts2net` with `sts2net`. Us
 - `large/generalist/metrics.jsonl` records cumulative decisions and Ascension counts. Each update also logs `rollout_decisions`, `single_option_decisions`, optimizer samples, completed floors, defeated bosses, wins and timing. Divide the sum of single-option counts by the sum of rollout counts for the fraction of prompts with one legal action. Throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
 - `large/generalist/latest.pt` is written atomically after the first update, every 50 updates by default and at a requested stop. It contains model and optimizer weights, reward coefficients, the schedule and position, and each process's random state and unfinished games. Replaying seeds and action histories must reproduce each observation digest, floor and boss counts and step count.
 
-Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Start a fresh run directory for the `public-bags-v2/player-actions-v2` schema. Older checkpoints, including previous v0.115.0 models, require their original code for evaluation or resume. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
+Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Start a fresh run directory for the `public-bags-v2/player-actions-v3` schema. Older checkpoints, including previous v0.115.0 models, require their original code for evaluation or resume. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
 
 ## Evaluate and compare
 

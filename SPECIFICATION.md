@@ -4,7 +4,7 @@
 
 **Question.** Under equal training decision budgets, how does Transformer size affect the performance of character specialists and a shared generalist in solo Slay the Spire 2?
 
-**Current build.** Use game v0.115.0 through [Spire Mentor at afe80c5](https://github.com/tfriedel/spire-mentor/tree/afe80c52af115e71fb256d9357bad2a326ea2c2d). The Rust adapter selects this build on every worker. The checkpoint includes the revision, core and tokenizer source hashes, observation and action schema, framework versions, optimizer, model and rollout state. Keep the engine and dependency locks fixed throughout a comparison.
+**Current build.** Use game v0.115.0 through [Spire Mentor at afe80c5](https://github.com/tfriedel/spire-mentor/tree/afe80c52af115e71fb256d9357bad2a326ea2c2d). The [local engine patch](engine/player-input.patch) applies to this revision at build time. The Rust adapter selects this build on every worker. The checkpoint includes the revision, core and tokenizer source hashes, observation and action schema, framework versions, optimizer, model and rollout state. Keep the engine and dependency locks fixed throughout a comparison.
 
 **First run.** Large generalist (Mixed), trained from scratch. This run measures how one shared model performs across the six characters. A size or specialization comparison requires the additional policies below. The CLI starts one selected policy per invocation.
 
@@ -76,15 +76,20 @@ The Rust adapter uses [run prompts](src/prompts.rs) and [combat actions](src/com
 | Rewards | Take or skip individual items, including gold, in any order. Proceed when the screen allows it. A card-removal reward can be cancelled. |
 | Crystal Sphere | Choose a tool and a fogged cell on the 11 × 11 board. The initial 97 fogged cells give 194 actions. The [encoder](src/features.rs) supplies visible tiles, coordinates and remaining uses. It supplies no hidden contents, coverage scores or recommended clicks. |
 | Potions | Use eligible potions outside combat and discard by slot wherever the game permits. Combat potion use and discards have separate actions. |
-| Driftwood | Reroll an eligible card offer once, pick a card or skip. |
-| Events | Include legal choices that immediately kill the player or abandon the run, even if another choice is safe. |
+| Card offers | Back out to the rewards screen and reopen the same offer. A used Driftwood reroll stays spent. Skipping the reward on the outer screen discards it. |
+| Campfire | Cancel Smith even with a single target. Cancel Cook before picking or after the first pick. The second pick commits the effect. |
+| Gnarled Hammer and Kifuda | Enchant zero to three eligible cards. Finish early without using the remaining picks. |
+| Events | Include legal lethal options. Trial → Reject → Double Down opens a second decision. Cancel returns to the same page. Confirm ends the run. |
+| Nested card effects | Answer each player prompt, including optional skips and successive picks during automatic card plays. |
 | Claws | Select zero to six eligible cards individually, then confirm. The player controls both the count and the cards. |
 
-A prompt is an input requested by the pinned simulator. Game effects that take place without a screen still resolve internally. The headless defaults for ordinary card reward skips and campfire selections remain in effect. Skipping a card offer consumes it, and the Smith and Cook menus do not include a back button.
+Game rules still resolve effects that require no player input. Examples include gold paid when a treasure chest opens, Neow granting the chosen blessing, forced hand selections, and the game's Vakuu selector. The simulator combines room entry and chest opening in one transition. The player can still skip the relic. Each actual prompt counts even when it has just one legal button.
+
+An [inline choice](engine/src/player_input.rs) pauses the enclosing action before the engine can substitute its first legal card. The adapter retains the state from before that action and the answers given so far. It replays that action on a private copy until the next prompt or completion. Only the completed attempt commits its effects. Replaying an answer consumes no extra decisions, RNG draws or rewards.
 
 The policy controls End Turn throughout combat. Training and evaluation impose no turn, fight or game length limit. Only game outcomes end episodes. Rollout boundaries pause live games, and a training budget limits the experiment. A repeated cycle can keep a greedy evaluation open indefinitely. Long games also increase checkpoint replay time.
 
-Available memory and the simulator’s data types still constrain execution. For example, the pinned engine represents the index of an individual card in a pending combat selection with eight bits. A screen with 256 cards and a skip has 257 valid actions. A card at index 256 cannot be represented, so the adapter reports an error before the engine can select the wrong card. Training surfaces simulator errors and evaluation records them separately from losses.
+Combat card offers keep all candidates. The adapter restores full indices before tokenization. When the policy picks a card beyond slot 255, the engine swaps that card into an unused byte slot for resolution. Previous picks keep their slots. Tests exercise 301 cards plus skip and a 300-card multi-pick. The engine still stores the *number of picks within one effect* in a byte. Available memory and the simulator's fidelity remain practical limits. Training surfaces simulator errors and evaluation records them separately from losses.
 
 ### Reward
 
@@ -160,6 +165,6 @@ A missing, failed or unfinished run leaves its paired comparison incomplete. For
 
 ## Build changes
 
-Use a fresh experiment directory for `public-bags-v2/player-actions-v2`. The new input features, action indices and decision counts make older checkpoints incompatible with both evaluation and resume, even on the same game version. Keep old results with their original code and simulator.
+Use a fresh experiment directory for `public-bags-v2/player-actions-v3`. The new input features, action indices and decision counts make older checkpoints incompatible with both evaluation and resume, even on the same game version. Keep old results with their original code and simulator.
 
 For future upgrades, verify all six characters against the pinned simulator. Update the Cargo pins and build selection, check the feature layout and run the full verification suite before training.

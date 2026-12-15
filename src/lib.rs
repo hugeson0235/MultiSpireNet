@@ -47,6 +47,18 @@ struct Game {
     cache: TokCache,
     completed: i32,
     bosses: usize,
+    pending: Option<Pending>,
+}
+
+enum Pending {
+    Abandon(Value),
+    Inline(Box<InlineAction>),
+}
+
+struct InlineAction {
+    before: RunManager,
+    action: Value,
+    answers: Vec<Option<usize>>,
 }
 
 // The engine increments total_floor on entry. A transition may start another room.
@@ -86,6 +98,7 @@ impl Game {
             grant_picks: 0,
             completed: 0,
             bosses: 0,
+            pending: None,
         }
     }
 
@@ -122,7 +135,13 @@ impl Game {
             return Ok(frame);
         }
 
-        let prompt = prompts::current(&mut self.run, &mut self.log, self.steps, self.grant_picks)?;
+        let prompt = prompts::current(
+            &mut self.run,
+            &mut self.log,
+            self.steps,
+            self.grant_picks,
+            self.pending.as_ref(),
+        )?;
         let data = if replay {
             // Rebuild the first visible map on each floor and the intent history.
             tokens::prime(&prompt.decision, &self.run, &mut self.cache);
@@ -155,11 +174,68 @@ impl Game {
         } else {
             0
         };
-        let result = env::take_run_action(&mut self.run, action)?;
-        if !matches!(result, "advanced" | "run_over") {
-            return Err(format!("engine rejected {action}: {result}"));
+        match self.pending.take() {
+            Some(Pending::Abandon(original)) => match action["action"].as_str() {
+                Some("cancel_abandon") => {}
+                Some("confirm_abandon") => self.execute(original, Vec::new())?,
+                _ => return Err("invalid abandon confirmation".into()),
+            },
+            Some(Pending::Inline(mut paused)) => {
+                if action["action"] != "combat_resolve_choice" {
+                    return Err("expected an inline card choice".into());
+                }
+                paused.answers.push(
+                    serde_json::from_value(action["option"].clone()).map_err(|e| e.to_string())?,
+                );
+                self.run = paused.before;
+                self.execute(paused.action, paused.answers)?;
+            }
+            None if action["action"] == "finish_enchant" => {
+                if self.run.decline_optional_deck_enchants() == 0 {
+                    return Err("no optional enchant to finish".into());
+                }
+            }
+            None if prompts::opens_abandon_popup(&self.run, action) => {
+                self.pending = Some(Pending::Abandon(action.clone()));
+            }
+            None => self.execute(action.clone(), Vec::new())?,
         }
         self.steps += 1;
+        Ok(())
+    }
+
+    // Only commit an action after its entire synchronous effect has finished.
+    // A suspended attempt contributes no transitions, rewards or RNG draws.
+    fn execute(&mut self, action: Value, answers: Vec<Option<usize>>) -> Result<(), String> {
+        let mut next = self.run.clone();
+        match sts2_core::player_input::attempt(&answers, || {
+            env::take_run_action(&mut next, &action)
+        }) {
+            Ok(result) => {
+                let result = result?;
+                if !matches!(result, "advanced" | "run_over") {
+                    return Err(format!("engine rejected {action}: {result}"));
+                }
+                self.run = next;
+            }
+            Err(state) => {
+                // A turn-one choice can interrupt a move before the engine
+                // installs the fight. Use the new room and floor for the
+                // observation, keeping the prior map only for replay.
+                let room = next
+                    .run_state
+                    .current_room
+                    .as_ref()
+                    .map_or(RoomType::Unknown, |room| room.room_type);
+                next.debug_enter_combat(*state, room);
+                let before = std::mem::replace(&mut self.run, next);
+                self.pending = Some(Pending::Inline(Box::new(InlineAction {
+                    before,
+                    action,
+                    answers,
+                })));
+            }
+        }
         Ok(())
     }
 

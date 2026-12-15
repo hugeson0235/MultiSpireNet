@@ -4,6 +4,7 @@ from itertools import product
 
 import pytest
 import torch
+from sts2net import _native
 from sts2net.evaluation import compare, evaluate, panel, summarize
 from sts2net.experiment import ENGINE, POLICIES, Config, curriculum
 from sts2net.training import Trainer
@@ -13,6 +14,11 @@ def test_greedy_evaluation_plays_through_terminal_states(tmp_path):
     config = Config(size="small", horizon=4, budget=48)
     path = tmp_path / "diagnostic.pt"
     trainer = Trainer(config, curriculum(config), torch.device("cpu"), 2)
+    # Tie every legal logit so greedy play takes the first action, avoiding
+    # arbitrary reopen/cancel loops from a randomly initialized policy.
+    with torch.no_grad():
+        trainer.policy.actor.weight.zero_()
+        trainer.policy.kind_bias.weight.zero_()
     trainer.save(path)
     report = evaluate(path, torch.device("cpu"), games=1, seed=100, batch_size=12, workers=2)
     assert len(report["runs"]) == 66
@@ -20,6 +26,11 @@ def test_greedy_evaluation_plays_through_terminal_states(tmp_path):
     assert len(report["summary"]["by_cell"]) == 66
     assert all(r["decisions"] == r["engine_steps"] > 0 for r in report["runs"])
     assert report["trained_decisions"] == 0
+    first = report["runs"][0]
+    (replay,) = _native.Batch(1).reset(
+        [(0, first["seed"], first["character"], first["level"], [0] * first["decisions"])]
+    )
+    assert (replay.outcome, replay.completed) == (first["outcome"], first["floors"])
 
 
 def test_unfinished_and_errors_are_not_losses():

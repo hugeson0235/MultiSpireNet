@@ -17,3 +17,6 @@ sts2-core = { git = "https://github.com/tfriedel/spire-mentor.git", rev = "afe80
 sts2-content = { git = "https://github.com/tfriedel/spire-mentor.git", rev = "afe80c52af115e71fb256d9357bad2a326ea2c2d" }
 sts2-wire = { git = "https://github.com/tfriedel/spire-mentor.git", rev = "afe80c52af115e71fb256d9357bad2a326ea2c2d" }
 serde_json = "1"
+
+[patch."https://github.com/tfriedel/spire-mentor.git"]
+sts2-core = { path = "engine" }

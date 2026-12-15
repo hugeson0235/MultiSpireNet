@@ -12,7 +12,7 @@ use sts2_e2e::{
     vocab::{self, Reg},
 };
 
-pub const SCHEMA: &str = "public-bags-v2/player-actions-v2";
+pub const SCHEMA: &str = "public-bags-v2/player-actions-v3";
 const VOCAB: usize = 4096;
 const SECTIONS: usize = schema::SECTIONS.len();
 const NUMERIC: usize = SECTIONS;

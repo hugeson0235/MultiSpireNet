@@ -11,13 +11,37 @@ use sts2_e2e::{
 };
 use sts2_wire::emit;
 
-pub(crate) fn check_indices(state: &sts2_core::CombatState) -> Result<(), String> {
-    // The engine narrows selection indices to u8 in release builds. Reject
-    // an unrepresentable index before it aliases a different card.
-    if let Some(choice) = &state.pending_choice {
-        if choice.max_select > 0 && choice.options.len() > usize::from(u8::MAX) + 1 {
-            return Err("combat card index exceeds Spire Mentor's u8 selection format".into());
+// The engine emits one row per unpicked card in offer order. Its legacy
+// byte field cannot identify cards past slot 255. Restore their real indices
+// before both the public belief projection and creation of execution actions.
+fn restore_wide_indices(
+    state: &sts2_core::CombatState,
+    actions: &mut [Value],
+) -> Result<(), String> {
+    let Some(choice) = state
+        .pending_choice
+        .as_ref()
+        .filter(|c| c.options.len() > 256)
+    else {
+        return Ok(());
+    };
+    if choice.max_select == 0 || choice.picked.len() >= usize::from(choice.max_select) {
+        return Ok(());
+    }
+    let mut indices = (0..choice.options.len())
+        .filter(|&i| !u8::try_from(i).is_ok_and(|slot| choice.picked.contains(&slot)));
+    for action in actions {
+        if action["selection"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+        {
+            let index = indices.next().ok_or("unexpected combat selection row")?;
+            action["index"] = Value::from(index);
+            action["selection"][0] = Value::from(index);
         }
+    }
+    if indices.next().is_some() {
+        return Err("missing combat selection row".into());
     }
     Ok(())
 }
@@ -28,9 +52,10 @@ pub(crate) fn decision(
     step: usize,
 ) -> Result<Decision, String> {
     let state = rm.combat.as_ref().ok_or("missing combat state")?;
-    let Value::Array(actions) = emit::legal_actions(state) else {
+    let Value::Array(mut actions) = emit::legal_actions(state) else {
         return Err("invalid combat action list".into());
     };
+    restore_wide_indices(state, &mut actions)?;
     let choice = emit::pending_choice(state);
     let (dtype, kinds) =
         contracts::classify_combat(&actions, choice.is_some()).map_err(|e| e.to_string())?;
@@ -87,7 +112,11 @@ pub(crate) fn decision(
 mod tests {
     use super::*;
     use crate::Game;
-    use sts2_core::run_manager::{ActionResult, RunAction};
+    use sts2_core::{
+        cards::{CardId, PileKind},
+        run_manager::{ActionResult, RunAction},
+        CardUid, ChoiceKind, ChoiceOption, CombatState,
+    };
     use sts2_e2e::{build, contracts::ak, tokens};
 
     fn first_fight() -> Game {
@@ -144,35 +173,232 @@ mod tests {
         }
     }
 
+    fn add(state: &mut CombatState, id: CardId) -> CardUid {
+        let mut card = sts2_content::cards::v0111::card_pod_for(id, false, crate::BUILD).unwrap();
+        let uid = CardUid::new(state.cards.len() as u32 + 1).unwrap();
+        card.uid = uid;
+        state.cards.push(card);
+        uid
+    }
+
     #[test]
-    fn all_256_card_indices_and_skip_fit_in_one_decision() {
+    fn wide_card_offer_preserves_skip_and_the_last_card() {
         let _scope = build::Scope::enter(crate::BUILD);
         let mut game = first_fight();
         game.steps = 200_001;
-        let option = sts2_core::ChoiceOption {
-            card_id: sts2_core::cards::CardId::Bash,
-            upgraded: false,
-            card_uid: None,
-            source_pile: None,
-        };
+        let mut options = vec![
+            ChoiceOption {
+                card_id: CardId::Bash,
+                upgraded: false,
+                card_uid: None,
+                source_pile: None,
+            };
+            301
+        ];
+        options[300].card_id = CardId::Purity;
         let state = game.run.combat.as_mut().unwrap();
         state.round = 101;
-        state.pending_choice = Some(sts2_core::PendingChoice {
-            options: vec![option; 256],
-            max_select: 1,
-            can_skip: true,
-            ..Default::default()
-        });
+        state.request_card_choice(ChoiceKind::AddGeneratedToHand, options, 0, 1, true);
         let frame = game.frame().unwrap();
         assert_eq!(frame.steps, 200_001);
-        assert_eq!(frame.choices, 257);
+        assert_eq!(frame.choices, 302);
         assert_eq!(game.actions[255]["option"], 255);
+        assert_eq!(game.actions[300]["option"], 300);
         assert_eq!(frame.data.last(), Some(&ak::CHOOSE_DONE));
+        game.advance(300).unwrap();
+        let state = game.run.combat.as_ref().unwrap();
+        let uid = state.player.hand.last().unwrap();
+        assert_eq!(
+            state.cards[uid.0.get() as usize - 1].card_id,
+            CardId::Purity
+        );
+    }
 
-        // One more card would silently alias selection zero in the engine.
+    #[test]
+    fn wide_multi_pick_keeps_card_identity_and_prior_picks() {
+        let _scope = build::Scope::enter(crate::BUILD);
+        let mut game = first_fight();
         let state = game.run.combat.as_mut().unwrap();
-        let options = &mut state.pending_choice.as_mut().unwrap().options;
-        options.push(options[0]);
-        assert!(game.frame().is_err_and(|e| e.contains("u8 selection")));
+        let options: Vec<_> = (0..300)
+            .map(|_| {
+                let uid = add(state, CardId::Bash);
+                state.player.discard.push(uid);
+                ChoiceOption {
+                    card_id: CardId::Bash,
+                    upgraded: false,
+                    card_uid: Some(uid),
+                    source_pile: Some(PileKind::Discard),
+                }
+            })
+            .collect();
+        let last = options[299].card_uid.unwrap();
+        let first = options[0].card_uid.unwrap();
+        state.request_card_choice(ChoiceKind::AddFromDiscardToHand, options, 2, 2, false);
+        assert_eq!(game.frame().unwrap().choices, 300);
+        assert_eq!(game.advance(299).unwrap().choices, 299);
+        // The first card moved into the slot vacated by the last card.
+        assert_eq!(game.actions[298]["option"], 299);
+        game.advance(298).unwrap();
+        let state = game.run.combat.as_ref().unwrap();
+        assert!(state.player.hand.ends_with(&[last, first]));
+        assert!(state.pending_choice.is_none());
+    }
+
+    fn play_havoc(inline: bool, vakuu: bool) -> Game {
+        let mut game = first_fight();
+        let state = game.run.combat.as_mut().unwrap();
+        state.autoplay_inline_resolve = inline;
+        state.vakuu_selector = vakuu;
+        let havoc = add(state, CardId::Havoc);
+        let purity = add(state, CardId::Purity);
+        state.player.hand.insert(0, havoc);
+        state.player.draw.insert(0, purity);
+        game.frame().unwrap();
+        assert_eq!(game.actions[0]["hand_idx"], 0);
+        game.advance(0).unwrap();
+        game
+    }
+
+    #[test]
+    fn inline_autoplay_offers_skip_and_each_pick_then_resumes_once() {
+        let _scope = build::Scope::enter(crate::BUILD);
+        for picks in [vec![0], vec![5, 2, 0], vec![4, 2, 1]] {
+            let mut game = play_havoc(true, false);
+            assert!(matches!(game.pending, Some(crate::Pending::Inline(_))));
+            let mut reference = play_havoc(false, false);
+            assert!(reference.pending.is_none());
+            assert_eq!(game.actions.len(), 6);
+            assert!(game.actions[0]["option"].is_null());
+            for i in picks {
+                assert_eq!(game.actions, reference.actions);
+                let frame = game.advance(i).unwrap();
+                let expected = reference.advance(i).unwrap();
+                assert_eq!(frame.steps, expected.steps);
+                assert_eq!(frame.data, expected.data);
+            }
+            assert!(game.pending.is_none());
+            let state = game.run.combat.as_ref().unwrap();
+            let other = reference.run.combat.as_ref().unwrap();
+            assert!(state.player.play.is_empty());
+            assert_eq!(state.player.hand, other.player.hand);
+            assert_eq!(state.player.exhaust, other.player.exhaust);
+            assert_eq!(state.player.energy, other.player.energy);
+            assert_eq!(
+                state.player.cards_played_this_turn,
+                other.player.cards_played_this_turn
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_during_combat_setup_uses_the_new_floor_and_replays_the_move() {
+        fn start() -> Game {
+            let mut game = Game::new(42, 0, 0);
+            let mut callbacks = *game.run.content_callbacks();
+            callbacks.build_combat_for_room = Some(|_, _, _| {
+                let mut state = first_fight().run.combat.unwrap();
+                let options = [CardId::Bash, CardId::Purity]
+                    .into_iter()
+                    .map(|card_id| ChoiceOption {
+                        card_id,
+                        upgraded: false,
+                        card_uid: None,
+                        source_pile: None,
+                    })
+                    .collect();
+                state.request_card_choice(ChoiceKind::AddGeneratedToHand, options, 1, 1, false);
+                sts2_core::combat_loop::resolve_inline_auto_play_choices(&mut state);
+                Some(state)
+            });
+            game.run = game.run.with_content_callbacks(callbacks);
+            game
+        }
+        let _scope = build::Scope::enter(crate::BUILD);
+        let mut game = start();
+        game.frame().unwrap();
+        let map = game.advance(0).unwrap();
+        let enter = game
+            .actions
+            .iter()
+            .position(|a| {
+                sts2_wire::emit::run_action_from_value(a).ok() == Some(RunAction::Move { col: 2 })
+            })
+            .unwrap();
+        let choice = game.advance(enter).unwrap();
+        assert_eq!(game.run.phase(), sts2_core::run_manager::Phase::Combat);
+        assert_eq!(choice.floor, map.floor + 1);
+        assert_eq!(choice.completed, map.floor);
+        assert_eq!(choice.choices, 2);
+        let mut restored = start();
+        let replay = restored.restore(vec![0, enter]).unwrap();
+        assert_eq!(choice.data, replay.data);
+        let result = game.advance(1).unwrap();
+        assert_eq!(result.data, restored.advance(1).unwrap().data);
+        assert_eq!(result.floor, choice.floor);
+        assert_eq!(result.completed, choice.completed);
+        assert_eq!(result.steps, 3);
+        let state = game.run.combat.as_ref().unwrap();
+        let uid = state.player.hand.last().unwrap();
+        assert_eq!(
+            state.cards[uid.0.get() as usize - 1].card_id,
+            CardId::Purity
+        );
+    }
+
+    #[test]
+    fn nested_headbutt_returns_one_discard_automatically_and_asks_for_more() {
+        let _scope = build::Scope::enter(crate::BUILD);
+        for count in [1, 2, 300] {
+            let mut game = first_fight();
+            let state = game.run.combat.as_mut().unwrap();
+            state.autoplay_inline_resolve = true;
+            let havoc = add(state, CardId::Havoc);
+            let headbutt = add(state, CardId::Headbutt);
+            state.player.hand.insert(0, havoc);
+            state.player.draw.insert(0, headbutt);
+            for _ in 0..count {
+                let uid = add(state, CardId::Bash);
+                state.player.discard.push(uid);
+            }
+            let last = state.player.discard[count - 1];
+            game.frame().unwrap();
+            let frame = game.advance(0).unwrap();
+            if count > 1 {
+                assert_eq!(frame.choices, count);
+                assert!(matches!(game.pending, Some(crate::Pending::Inline(_))));
+                game.advance(count - 1).unwrap();
+            }
+            assert_eq!(game.steps, 1 + usize::from(count > 1));
+            assert!(game.pending.is_none());
+            let state = game.run.combat.as_ref().unwrap();
+            assert_eq!(state.player.draw[0], last);
+            assert!(state.player.play.is_empty());
+        }
+    }
+
+    #[test]
+    fn game_owned_vakuu_and_forced_hand_selections_stay_automatic() {
+        let _scope = build::Scope::enter(crate::BUILD);
+        let mut game = play_havoc(true, true);
+        assert!(game.pending.is_none());
+        let state = game.run.combat.as_mut().unwrap();
+        assert!(state.pending_choice.is_none());
+        assert_eq!(state.player.hand.len(), 2);
+        state.vakuu_selector = false;
+        let options = state
+            .player
+            .hand
+            .iter()
+            .map(|uid| ChoiceOption {
+                card_id: state.cards[uid.0.get() as usize - 1].card_id,
+                upgraded: false,
+                card_uid: Some(*uid),
+                source_pile: Some(PileKind::Hand),
+            })
+            .collect();
+        state.request_card_choice(ChoiceKind::ExhaustFromHand, options, 2, 2, false);
+        assert!(state.pending_choice.is_none());
+        assert!(state.player.hand.is_empty());
+        assert_eq!(game.steps, 1);
     }
 }

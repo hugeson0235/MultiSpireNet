@@ -20,6 +20,7 @@ sts2net = "sts2net.cli:main"
 [tool.maturin]
 module-name = "sts2net._native"
 python-source = "python"
+include = [{ path = "engine/**/*", format = "sdist" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -38,6 +39,10 @@ cache-keys = [
     { file = "Cargo.toml" },
     { file = "Cargo.lock" },
     { file = "src/*.rs" },
+    { file = "engine/Cargo.toml" },
+    { file = "engine/build.rs" },
+    { file = "engine/*.patch" },
+    { file = "engine/src/*.rs" },
 ]
 conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
 
