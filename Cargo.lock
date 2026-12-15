@@ -585,8 +585,11 @@ dependencies = [
  "half",
  "pyo3",
  "rayon",
+ "serde_json",
+ "sts2-content",
  "sts2-core",
  "sts2-e2e",
+ "sts2-wire",
 ]
 
 [[package]]

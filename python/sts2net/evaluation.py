@@ -63,10 +63,9 @@ def play(
     tasks: list[tuple[int, int, int]],
     batch_size: int,
     workers: int,
-    limit: int | None,
 ) -> list[dict]:
-    if batch_size <= 0 or (limit is not None and limit <= 0):
-        raise ValueError("batch size and decision limit must be positive")
+    if batch_size <= 0:
+        raise ValueError("batch size must be positive")
     batch = _native.Batch(workers)
     model.eval()
     pending = iter(tasks)
@@ -76,16 +75,13 @@ def play(
 
     def accept(i: int, frame: _native.Frame) -> None:
         info = games[i]
-        outcome = frame.outcome
-        if outcome is None and limit is not None and info["decisions"] >= limit:
-            outcome = "unfinished"
-        if outcome is None:
+        if frame.outcome is None:
             frames[i] = frame
         else:
             records.append(
                 {
                     **info,
-                    "outcome": outcome,
+                    "outcome": frame.outcome,
                     "detail": frame.detail,
                     "floors": frame.completed,
                     "engine_steps": frame.steps,
@@ -135,13 +131,12 @@ def evaluate(
     seed: int,
     batch_size: int,
     workers: int,
-    limit: int | None = None,
 ) -> dict:
     model, config, decisions, schedule = load_policy(checkpoint, device)
     characters = tuple(sorted(set(config.characters)))
     tasks = list(product(characters, range(11), panel(seed, games)))
     start = time.perf_counter()
-    rows = play(model, device, tasks, batch_size, workers, limit)
+    rows = play(model, device, tasks, batch_size, workers)
     elapsed = time.perf_counter() - start
     return {
         "config": asdict(config),
@@ -151,7 +146,6 @@ def evaluate(
         "selector": "greedy",
         "eval_seed": seed,
         "games_per_cell": games,
-        "limit": limit,
         "batch_size": batch_size,
         "device": str(device),
         "seconds": elapsed,
@@ -178,7 +172,6 @@ def compare(paths: list[Path]) -> dict:
                 "eval_seed",
                 "games_per_cell",
                 "selector",
-                "limit",
             )
         }
         shared.update(size=cfg.size, training=cfg.common)

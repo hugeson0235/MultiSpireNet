@@ -1,5 +1,7 @@
+import struct
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,6 +13,36 @@ from sts2net.ppo import gae
 from sts2net.training import Trainer, load, load_policy, train
 
 CPU = torch.device("cpu")
+
+
+def test_single_and_large_action_sets_share_a_batch_without_merging():
+    def decode(count):
+        # One token per candidate, all of the same action kind.
+        data = b"".join(
+            (
+                struct.pack("<II", count, count),
+                np.arange(count, dtype="<u4").tobytes(),
+                np.ones(count, dtype="<u2").tobytes(),
+                np.ones(count, dtype="<f2").tobytes(),
+                np.arange(count, dtype="<u4").tobytes(),
+                bytes([1]) * count,
+            )
+        )
+        return Observation.decode(SimpleNamespace(data=data, choices=count), 0, 0)
+
+    rows = [decode(1), decode(257)]
+    inputs = collate(rows)
+    torch.testing.assert_close(inputs.actions[1], torch.arange(1, 258))
+    policy = Policy("small")
+    logits, values = policy(inputs)
+    assert logits.shape == (2, 257)
+    assert logits[1].isfinite().all()
+    dist = torch.distributions.Categorical(logits=logits)
+    assert dist.probs[0, 0] == 1 and dist.entropy()[0] == 0
+    assert dist.probs[1].gt(0).all()
+    # The only legal action has probability one, but this state still trains the critic.
+    (values[0] - 1).square().backward()
+    assert policy.critic.weight.grad.abs().sum() > 0
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -52,6 +84,7 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path):
     trainer = Trainer(cfg, levels, CPU, 1)
     first = trainer.train_one()
     assert first["bosses"] == 0
+    assert 0 < first["single_option_decisions"] < first["decisions"]
     assert first["optimizer_samples"] == cfg.epochs * 72
     assert first["decisions"] == sum(first["decisions_by_level"]) == 72
     checkpoint = tmp_path / "state.pt"
@@ -69,7 +102,13 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path):
     with pytest.raises(ValueError, match="same budget"):
         Trainer(other, curriculum(other), CPU, 1).resume(checkpoint)
     data = load(checkpoint)
-    assert data.pop("rewards") == {"floor": 0.01, "boss": 0.10, "win": 1.0}
+    assert data["rewards"] == {"floor": 0.01, "win": 1.0}
+    data["rewards"]["boss"] = 0.10
+    torch.save(data, checkpoint)
+    with pytest.raises(ValueError, match="reward"):
+        resumed.resume(checkpoint)
+    assert load_policy(checkpoint, CPU)[1] == cfg
+    del data["rewards"]
     torch.save(data, checkpoint)
     with pytest.raises(ValueError, match="reward"):
         resumed.resume(checkpoint)

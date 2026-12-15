@@ -1,8 +1,13 @@
-//! Synchronous PyO3 adapter. Spire Mentor owns the rules, forced actions and tokenization.
+//! Synchronous PyO3 batch. Each step consumes exactly one player input.
+mod combat;
 mod features;
+mod prompts;
+#[cfg(test)]
+mod screen_tests;
 
 use pyo3::{exceptions::PyValueError, prelude::*};
 use rayon::prelude::*;
+use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     panic::{catch_unwind, AssertUnwindSafe},
@@ -13,8 +18,8 @@ use sts2_core::{
     GameVersion,
 };
 use sts2_e2e::{
-    build,
-    env::{self, E2eEnv, Step},
+    build, env,
+    intent_log::IntentLog,
     tokens::{self, TokCache},
 };
 
@@ -34,19 +39,22 @@ struct Frame {
 }
 
 struct Game {
-    env: E2eEnv,
+    run: RunManager,
+    log: IntentLog,
+    steps: usize,
+    actions: Vec<Value>,
+    grant_picks: i64,
     cache: TokCache,
-    choices: usize,
     completed: i32,
+    bosses: usize,
 }
 
-// The engine increments total_floor on entry. A forced move may already have
-// entered another room by the time the next choice is exposed.
+// The engine increments total_floor on entry. A transition may start another room.
 fn cleared(entered: i32, at_map: bool, won: bool) -> i32 {
     (entered - i32::from(!(at_map || won))).max(0)
 }
 
-// History records room entry and persists across acts and forced moves. A won
+// History records room entry and persists across acts and room transitions. A won
 // fight counts immediately, even while its floor is still on the reward screen.
 fn defeated_bosses(run: &RunManager, completed: i32) -> usize {
     let state = &run.run_state;
@@ -65,77 +73,107 @@ fn defeated_bosses(run: &RunManager, completed: i32) -> usize {
 
 impl Game {
     fn new(seed: i64, character: usize, level: u8) -> Self {
-        let run = env::new_run_for(seed, env::characters_for(BUILD)[character], level);
+        let mut run = env::new_run_for(seed, env::characters_for(BUILD)[character], level);
+        prompts::configure(&mut run);
         let mut cache = TokCache::new();
         cache.set_chars(true);
         Self {
-            env: E2eEnv::over_run(run, seed),
+            run,
             cache,
-            choices: 0,
+            steps: 0,
+            actions: Vec::new(),
+            log: IntentLog::new(),
+            grant_picks: 0,
             completed: 0,
+            bosses: 0,
         }
-    }
-
-    fn frame(&mut self, step: Step) -> Result<Frame, String> {
-        let mut frame = self.status();
-        match step {
-            Step::Decision(d) => {
-                let row = tokens::encode(&d, self.env.rm(), &mut self.cache)?;
-                let n = d.n_classes();
-                if n < 2 || row.cls_tok.len() != n || row.cls_kind.len() != n {
-                    return Err("expected one token per non-forced legal class".into());
-                }
-                frame.data = features::pack(row)?;
-                frame.choices = n;
-            }
-            Step::Terminal(t) => {
-                frame.outcome = Some(t.outcome.to_owned());
-                frame.detail = t.error.or_else(|| t.cap.map(str::to_owned));
-            }
-        }
-        self.choices = frame.choices;
-        self.completed = self.completed.max(cleared(
-            frame.floor,
-            self.env.rm().phase() == Phase::MapChoice,
-            frame.outcome.as_deref() == Some("won"),
-        ));
-        frame.completed = self.completed;
-        frame.bosses = defeated_bosses(self.env.rm(), frame.completed);
-        Ok(frame)
     }
 
     fn status(&self) -> Frame {
         Frame {
             data: vec![],
-            choices: 0,
-            floor: self.env.rm().run_state.total_floor,
+            choices: self.actions.len(),
+            floor: self.run.run_state.total_floor,
             completed: self.completed,
-            bosses: 0,
-            steps: self.env.driver().steps(),
+            bosses: self.bosses,
+            steps: self.steps as u64,
             outcome: None,
             detail: None,
         }
     }
 
-    fn restore(&mut self, history: Vec<usize>) -> Result<Frame, String> {
-        let mut step = self.env.reset();
-        for choice in history {
-            let Step::Decision(d) = step else {
-                return Err("replay passed terminal".into());
-            };
-            if choice >= d.n_classes() {
-                return Err("replay has invalid class".into());
-            }
-            // Capture the first view on each floor, exactly as the live encoder does.
-            tokens::prime(&d, self.env.rm(), &mut self.cache);
-            step = self.env.step(choice);
+    fn frame(&mut self) -> Result<Frame, String> {
+        self.observe(false)
+    }
+
+    fn observe(&mut self, replay: bool) -> Result<Frame, String> {
+        let won = self.run.run_state.player_won;
+        self.completed = self.completed.max(cleared(
+            self.run.run_state.total_floor,
+            self.run.phase() == Phase::MapChoice,
+            won,
+        ));
+        // The final fight disappears while the Architect's dialogue is open.
+        self.bosses = self.bosses.max(defeated_bosses(&self.run, self.completed));
+        if self.run.is_over() {
+            self.actions.clear();
+            let mut frame = self.status();
+            frame.outcome = Some(if won { "won" } else { "lost" }.into());
+            return Ok(frame);
         }
-        self.frame(step)
+
+        let prompt = prompts::current(&mut self.run, &mut self.log, self.steps, self.grant_picks)?;
+        let data = if replay {
+            // Rebuild the first visible map on each floor and the intent history.
+            tokens::prime(&prompt.decision, &self.run, &mut self.cache);
+            Vec::new()
+        } else {
+            let row = tokens::encode(&prompt.decision, &self.run, &mut self.cache)?;
+            features::pack(row, &prompt, &self.run)?
+        };
+        self.actions = prompt.actions()?;
+        Ok(Frame {
+            data,
+            ..self.status()
+        })
+    }
+
+    fn apply(&mut self, index: usize) -> Result<(), String> {
+        let action = self.actions.get(index).ok_or("invalid action index")?;
+        self.grant_picks = if action["action"] == "grant_deck_card"
+            && self
+                .run
+                .run_state
+                .pending_card_grants
+                .first()
+                .is_some_and(|grant| {
+                    action["idx"]
+                        .as_u64()
+                        .is_some_and(|i| i < grant.options.len() as u64)
+                }) {
+            self.grant_picks + 1
+        } else {
+            0
+        };
+        let result = env::take_run_action(&mut self.run, action)?;
+        if !matches!(result, "advanced" | "run_over") {
+            return Err(format!("engine rejected {action}: {result}"));
+        }
+        self.steps += 1;
+        Ok(())
+    }
+
+    fn restore(&mut self, history: Vec<usize>) -> Result<Frame, String> {
+        for choice in history {
+            self.observe(true)?;
+            self.apply(choice)?;
+        }
+        self.frame()
     }
 
     fn advance(&mut self, choice: usize) -> Result<Frame, String> {
-        let step = self.env.step(choice);
-        self.frame(step)
+        self.apply(choice)?;
+        self.frame()
     }
 }
 
@@ -144,7 +182,7 @@ fn guarded(game: &mut Game, f: impl FnOnce(&mut Game) -> Result<Frame, String>) 
     let result = catch_unwind(AssertUnwindSafe(|| f(game)))
         .unwrap_or_else(|_| Err("simulator panic".to_string()));
     result.unwrap_or_else(|error| {
-        game.choices = 0;
+        game.actions.clear();
         Frame {
             outcome: Some("error".to_string()),
             detail: Some(error),
@@ -218,7 +256,12 @@ impl Batch {
     fn step(&mut self, py: Python<'_>, actions: Vec<(usize, usize)>) -> PyResult<Vec<Frame>> {
         let mut slots = HashSet::new();
         for &(id, action) in &actions {
-            if !slots.insert(id) || !self.games.get(&id).is_some_and(|g| action < g.choices) {
+            if !slots.insert(id)
+                || !self
+                    .games
+                    .get(&id)
+                    .is_some_and(|g| action < g.actions.len())
+            {
                 return Err(PyValueError::new_err(format!(
                     "inactive or duplicate slot, or illegal choice: {id}/{action}"
                 )));
@@ -283,14 +326,14 @@ mod tests {
         assert_eq!(env::characters_for(BUILD).len(), 6);
         for character in 0..6 {
             let game = super::Game::new(42, character, 10);
-            let run = game.env.rm();
+            let run = &game.run;
             assert_eq!(run.game_version, BUILD);
             assert_eq!(run.run_state.game_version, BUILD);
         }
     }
 
     #[test]
-    fn credit_on_exit_or_win_even_after_forced_moves() {
+    fn credit_on_exit_or_win() {
         assert_eq!(cleared(0, false, false), 0);
         assert_eq!(cleared(1, false, false), 0);
         assert_eq!(cleared(1, true, false), 1);

@@ -14,7 +14,7 @@ from .model import SIZES
 CHARACTERS = tuple(_native.CHARACTERS)
 POLICIES = (*CHARACTERS, "generalist")
 DEFAULT_BUDGET = 999_997_440
-REWARDS = {"floor": 0.01, "boss": 0.10, "win": 1.0}
+REWARDS = {"floor": 0.01, "win": 1.0}
 ENGINE = {
     "game": _native.GAME_VERSION,
     "revision": _native.ENGINE_REV,

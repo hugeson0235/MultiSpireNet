@@ -9,19 +9,16 @@ from sts2net.experiment import ENGINE, POLICIES, Config, curriculum
 from sts2net.training import Trainer
 
 
-def test_short_greedy_evaluation_counts_unfinished_separately(tmp_path):
+def test_greedy_evaluation_plays_through_terminal_states(tmp_path):
     config = Config(size="small", horizon=4, budget=48)
     path = tmp_path / "diagnostic.pt"
     trainer = Trainer(config, curriculum(config), torch.device("cpu"), 2)
     trainer.save(path)
-    report = evaluate(
-        path, torch.device("cpu"), games=1, seed=100, batch_size=12, workers=2, limit=3
-    )
+    report = evaluate(path, torch.device("cpu"), games=1, seed=100, batch_size=12, workers=2)
     assert len(report["runs"]) == 66
-    assert report["summary"]["unfinished"] == 66
-    assert report["summary"]["win_rate"] is None
+    assert report["summary"]["won"] + report["summary"]["lost"] == 66
     assert len(report["summary"]["by_cell"]) == 66
-    assert all(r["decisions"] == 3 for r in report["runs"])
+    assert all(r["decisions"] == r["engine_steps"] > 0 for r in report["runs"])
     assert report["trained_decisions"] == 0
 
 
@@ -53,7 +50,6 @@ def _reports(root):
             "games_per_cell": 3,
             "eval_seed": 1,
             "selector": "greedy",
-            "limit": None,
             "trained_decisions": config.budget,
             "runs": rows,
         }

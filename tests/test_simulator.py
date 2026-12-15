@@ -14,10 +14,10 @@ def test_real_engine_all_66_settings():
     assert CHARACTERS == ("ironclad", "silent", "defect", "regent", "necrobinder", "fool")
     batch = _native.Batch(2)
     frames = batch.reset([(i, 100 + i, i // 11, i % 11, []) for i in range(66)])
-    forced = 0
+    singletons = 0
     for _ in range(12):
         for i, frame in enumerate(frames):
-            assert frame.outcome is None and frame.choices >= 2
+            assert frame.outcome is None and frame.choices >= 1
             obs = Observation.decode(frame, i // 11, i % 11)
             assert len(obs.actions) == frame.choices == len(obs.kinds)
             assert len(np.unique(obs.actions)) == len(obs.actions)
@@ -25,9 +25,10 @@ def test_real_engine_all_66_settings():
             assert obs.ids.max() < _native.N_FEATURES
             assert np.isfinite(obs.weights).all()
         after = batch.step([(i, 0) for i in range(66)])
-        forced += sum(f.steps - g.steps - 1 for f, g in zip(after, frames, strict=True))
+        singletons += sum(f.choices == 1 for f in frames)
+        assert all(f.steps == g.steps + 1 for f, g in zip(after, frames, strict=True))
         frames = after
-    assert forced > 0
+    assert singletons > 0
 
 
 def test_checked_before_mutation_and_ordered():
@@ -50,10 +51,11 @@ def test_turning_rooms_into_rewards_once():
     assert reward(1, 2, None) == 0.01
     assert reward(1, 1, "lost") == 0
     assert reward(1, 3, "won") == 1.02
-    assert reward(15, 16, None, 1) == pytest.approx(0.11)
-    assert reward(45, 46, "won", 1) == pytest.approx(1.11)
-    assert reward(0, 45, "won", 3) == pytest.approx(1.75)
-    assert reward(0, 46, "won", 4) == pytest.approx(1.86)
+    assert reward(15, 15, None, 1) == 0
+    assert reward(15, 16, None, 1) == pytest.approx(0.01)
+    assert reward(45, 46, "won", 1) == pytest.approx(1.01)
+    assert reward(0, 45, "won", 3) == pytest.approx(1.45)
+    assert reward(0, 46, "won", 4) == pytest.approx(1.46)
     with pytest.raises(ValueError):
         reward(0, 1, "error")
     with pytest.raises(ValueError):
@@ -62,13 +64,13 @@ def test_turning_rooms_into_rewards_once():
         reward(1, 1, None, -1)
 
 
-def test_boss_defeat_paid_once_across_reward_screen_and_restore():
-    # Defect seed 19 beats the first boss by always choosing class zero.
+def test_boss_defeat_only_updates_metrics_across_reward_screen_and_restore():
+    # Defect seed 19 beats the first boss by always choosing the first action.
     games = Games(0, 1)
     games._reset([(0, 19, 2, 0, [])])
     stats = Counter()
     total = 0.0
-    for _ in range(160):
+    for _ in range(220):
         (value,), (ended,) = games.step([0], [0], stats)
         assert not ended
         total += value
@@ -76,19 +78,20 @@ def test_boss_defeat_paid_once_across_reward_screen_and_restore():
             break
     frame = games.lanes[0].frame
     assert (frame.floor, frame.completed, frame.bosses) == (16, 15, 1)
-    assert value == pytest.approx(0.10)
-    assert total == pytest.approx(0.25)
+    assert value == 0
+    assert total == pytest.approx(0.15)
 
     saved = games.state()
     restored = Games(0, 1)
     restored.restore(saved)
-    for _ in range(3):
+    # Take gold, open the card offer, pick a card and a relic, then move.
+    for _ in range(5):
         rewards, ends = games.step([0], [0], stats)
         assert (rewards, ends) == restored.step([0], [0], Counter())
         total += rewards[0]
     assert games.lanes[0].frame.floor == 17
     assert stats["bosses"] == 1
-    assert total == pytest.approx(0.26)
+    assert total == pytest.approx(0.16)
     saved["lanes"][0]["bosses"] = 0
     with pytest.raises(ValueError, match="replay diverged"):
         restored.restore(saved)
@@ -118,7 +121,7 @@ def test_parallel_replay_and_floor_ledger():
     for _ in range(58):
         choices = [int(rng.integers(len(r.actions))) for r in games.observe(active)]
         games.step(active, choices, stats)
-    assert stats["episodes"] and stats["forced"] and stats["floors"]
+    assert stats["episodes"] and stats["single_option_decisions"] and stats["floors"]
     state = games.state()
     restored = Games(4, 1)
     restored.restore(state)

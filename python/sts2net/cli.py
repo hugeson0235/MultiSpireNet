@@ -69,7 +69,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--games", type=int, required=True, help="held-out seeds per cell")
     p.add_argument("--seed", type=int, default=0, help="evaluation panel seed")
     p.add_argument("--batch-size", type=int, default=48)
-    p.add_argument("--limit", type=int, help="per-game decision limit for diagnostics")
     p.add_argument("--out", type=Path, required=True)
 
     p = commands.add_parser("compare", help="paired differences for one size and training seed")
@@ -128,6 +127,7 @@ def benchmark(args, device: torch.device) -> dict:
         "warmup_updates": args.warmup,
         "updates": args.updates,
         "decisions": decisions,
+        "single_option_decisions": sum(m["single_option_decisions"] for m in metrics),
         "episodes": sum(m["episodes"] for m in metrics),
         "optimizer_samples": sum(m["optimizer_samples"] for m in metrics),
         "rollout_seconds": rollout,
@@ -194,7 +194,6 @@ def _run(args) -> dict:
             seed=args.seed,
             batch_size=args.batch_size,
             workers=args.workers,
-            limit=args.limit,
         )
     else:
         result = compare(args.files)

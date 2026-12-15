@@ -4,18 +4,20 @@ Train a Transformer with PPO on solo Slay the Spire 2 runs through [Spire Mentor
 
 | Default experiment | Setting |
 |---|---|
-| Model | 26,095,297 parameters, width 512, 8 layers, 8 heads |
+| Model | 26,097,793 parameters, width 512, 8 layers, 8 heads |
 | Training decisions | 999,997,440 total, 166,666,240 per character |
 | Curriculum | A0 to A10, degree-10 Bernstein blend over the entire budget |
-| Reward | +0.01 per completed floor, +0.10 per defeated boss and +1 per run victory |
+| Reward | +0.01 per completed floor and +1 per run victory |
 | Rollout | 32 groups × 6 lanes × 128 decisions, 40,690 updates |
 | Primary evaluation | Greedy A10 win rate on held-out seeds |
 
-A decision means a choice between at least two legal action classes. The engine resolves forced actions, and their rewards go to the preceding choice. Reusing samples in PPO leaves the decision count unchanged.
+Each player prompt counts as one training decision, including a prompt with only one legal action. The Transformer scores a variable number of actions. Identical cards in different hand slots keep separate entries. Reusing samples in PPO leaves the decision count unchanged.
 
-Each boss encounter pays once on defeat, including both Act 3 bosses at A10. The final boss, floor and victory rewards add up to **+1.11**. The boss bonus can arrive before the floor reward if there are post-combat choices.
+Training tracks boss defeats as a metric. Clearing a boss floor earns the usual +0.01. The final floor and victory together earn **+1.01**.
 
-The [specification](SPECIFICATION.md) covers the optional 21-policy comparison, the reward ledger, curriculum and model sizes. The [budget notes](docs/budget.md) explain time estimates and reference experiments.
+The policy learns when to take rewards, reroll or end a turn. The encoder still supplies [derived features](SPECIFICATION.md#inductive-bias), including damage previews and route statistics. The floor bonus and the order of difficulties also shape learning.
+
+[Experiment specification](SPECIFICATION.md) · [한국어 상세 명세](docs/specification.ko.md) · [Compute budget](docs/budget.md) · [Related work](docs/related-work.md)
 
 ## Install
 
@@ -79,10 +81,10 @@ For one GPU, replace the torchrun prefix through `-m sts2net` with `sts2net`. Us
 ### What gets saved
 
 - `experiment.json` and `levels.npy` record one configuration and schedule for the whole comparison. The training seed and budget determine the schedule before the first decision.
-- `large/generalist/metrics.jsonl` records global training decisions, Ascension counts, optimizer samples, completed floors, defeated bosses, wins and timing. The throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
+- `large/generalist/metrics.jsonl` records cumulative decisions and Ascension counts. Each update also logs `rollout_decisions`, `single_option_decisions`, optimizer samples, completed floors, defeated bosses, wins and timing. Divide the sum of single-option counts by the sum of rollout counts for the fraction of prompts with one legal action. Throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
 - `large/generalist/latest.pt` is written atomically after the first update, every 50 updates by default and at a requested stop. It contains model and optimizer weights, reward coefficients, the schedule and position, and each process's random state and unfinished games. Replaying seeds and action histories must reproduce each observation digest, floor and boss counts and step count.
 
-Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Start v0.115.0 runs in a fresh directory. Evaluate v0.114.0 checkpoints with their original engine. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
+Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Start a fresh run directory for the `public-bags-v2/player-actions-v2` schema. Older checkpoints, including previous v0.115.0 models, require their original code for evaluation or resume. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
 
 ## Evaluate and compare
 
@@ -91,7 +93,7 @@ sts2net eval runs/v0.115.0/large-0/large/generalist/latest.pt --device cpu \
   --games 100 --seed 42 --out runs/v0.115.0/large-0/generalist.json
 ```
 
-Here `--games 100` means **100 held-out seeds per cell**, or 6,600 games for a generalist. A specialist plays only its 11 cells. Reports preserve every seed, outcome, decision count and completed floor count. Use `--limit` only for diagnostics. Truncated games and simulator errors remain separate from losses.
+Here `--games 100` means **100 held-out seeds per cell**, or 6,600 games for a generalist. A specialist plays only its 11 cells. Reports preserve every seed, outcome, decision count and completed floor count. There is no evaluation step limit. A greedy policy that repeats a cycle can keep a game open indefinitely. Reports count simulator errors separately from losses.
 
 To compare with specialists, train and evaluate `ironclad`, `silent`, `defect`, `regent`, `necrobinder` and `fool` with the same root, size and settings. Change only `--policy` and the evaluation output name. Combine the seven evaluation reports for one model size and training seed.
 
@@ -104,6 +106,6 @@ Positive differences favor the specialist. The command checks final budgets and 
 
 ## Simulator and scope
 
-The Rust adapter calls the external simulator's solo end-to-end driver. Only the public policy view and merged legal action classes reach the shared actor and critic. No privileged tokens, future-intent forecasts, teacher logits, search or auxiliary losses are used. Simulation fidelity depends on the pinned upstream build. A new game version requires a verified engine upgrade and a fresh experiment.
+The Rust adapter gets player prompts from Spire Mentor’s solo `RunManager`. The shared actor and critic see the public observation and each legal action. The policy handles loot, potion management, rerolls, optional card transformations and Crystal Sphere clicks. See [which actions the policy controls](SPECIFICATION.md#which-actions-the-policy-controls) for details and engine limitations. No privileged tokens, future-intent forecasts, teacher logits, search or auxiliary losses are used. Simulation fidelity depends on the pinned upstream build. A new game version requires a verified engine upgrade and a fresh experiment.
 
 Slay the Spire 2 belongs to Mega Crit. This research project is unaffiliated with Mega Crit. See Spire Mentor's [license](https://github.com/tfriedel/spire-mentor/blob/afe80c52af115e71fb256d9357bad2a326ea2c2d/sts2-rs/LICENSE) and [notice](https://github.com/tfriedel/spire-mentor/blob/afe80c52af115e71fb256d9357bad2a326ea2c2d/NOTICE) for the external dependency.

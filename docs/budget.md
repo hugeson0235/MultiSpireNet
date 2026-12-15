@@ -4,7 +4,7 @@ The first run is **one Large generalist**. It gets 999,997,440 decisions across 
 
 ## How long will it take?
 
-Measure a few full updates using the same devices, worker counts, precision and batch sizes as the training run. Use the aggregate fresh decisions per second including PPO optimization. Exclude forced transitions, PPO reuse and evaluation. For one shared model, wall hours equal the decision budget divided by the aggregate rate and by 3,600. Multiply by the device count to get allocated GPU-hours.
+Measure a few full updates using the same devices, worker counts, precision and batch sizes as the training run. Use the aggregate fresh decisions per second including PPO optimization. Include single-option prompts. Exclude internal effects without a prompt, PPO reuse and evaluation. For one shared model, wall hours equal the decision budget divided by the aggregate rate and by 3,600. Multiply by the device count to get allocated GPU-hours.
 
 | Aggregate decisions/s | One Large generalist | GPU-hours with four GPUs allocated |
 |---:|---:|---:|

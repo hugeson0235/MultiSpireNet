@@ -1,4 +1,4 @@
-"""One shared, non-causal Transformer. Legal action representatives are entity tokens."""
+"""One shared, non-causal Transformer with a distinct token for each legal action."""
 
 import struct
 from dataclasses import dataclass
@@ -30,7 +30,7 @@ class Observation:
         data = frame.data
         n, m = struct.unpack_from("<II", data)
         a = frame.choices
-        if n == 0 or a < 2 or len(data) != 8 + 4 * (n + m) + 3 * a:
+        if n == 0 or a < 1 or len(data) != 8 + 4 * (n + m) + 5 * a:
             raise ValueError("invalid observation dimensions")
         start = 8 + 4 * n
         end = start + 4 * m
@@ -40,8 +40,8 @@ class Observation:
             np.frombuffer(data, "<u4", n, 8),
             np.frombuffer(data, "<u2", m, start),
             np.frombuffer(data, "<f2", m, start + 2 * m),
-            np.frombuffer(data, "<u2", a, end),
-            np.frombuffer(data, "u1", a, end + 2 * a),
+            np.frombuffer(data, "<u4", a, end),
+            np.frombuffer(data, "u1", a, end + 4 * a),
         )
 
 

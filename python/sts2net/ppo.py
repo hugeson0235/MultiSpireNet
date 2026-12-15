@@ -46,7 +46,7 @@ def collect(
     """Collect a whole number of six-chunk groups under one frozen policy."""
     policy.eval()
     active = games.activate(slots(config, levels))
-    stats = {"floors": 0, "bosses": 0, "wins": 0, "episodes": 0, "forced": 0}
+    stats = {"floors": 0, "bosses": 0, "wins": 0, "episodes": 0, "single_option_decisions": 0}
     rows, actions, logps, values, rewards, ends = [], [], [], [], [], []
     for _ in range(config.horizon):
         current = games.observe(active)

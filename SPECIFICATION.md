@@ -1,5 +1,7 @@
 # STS2Net experiment specification
 
+[한국어 상세 명세](docs/specification.ko.md) · [Run instructions](README.md) · [Related work](docs/related-work.md)
+
 **Question.** Under equal training decision budgets, how does Transformer size affect the performance of character specialists and a shared generalist in solo Slay the Spire 2?
 
 **Current build.** Use game v0.115.0 through [Spire Mentor at afe80c5](https://github.com/tfriedel/spire-mentor/tree/afe80c52af115e71fb256d9357bad2a326ea2c2d). The Rust adapter selects this build on every worker. The checkpoint includes the revision, core and tokenizer source hashes, observation and action schema, framework versions, optimizer, model and rollout state. Keep the engine and dependency locks fixed throughout a comparison.
@@ -17,7 +19,7 @@ The full comparison trains seven independent policies from scratch at each of th
 
 Use **$N=999{,}997{,}440$ training decisions per policy**, the nearest multiple of a full 24,576-decision rollout to one billion. Each generalist character gets 166,666,240 decisions. The complete 21-policy matrix uses 20,999,946,240 decisions per training seed.
 
-Count one choice among multiple legal actions as one decision. Exclude forced transitions, evaluation, and repeated PPO optimization passes. Apply rewards from forced transitions to the preceding decision. Report wall time separately from decision counts.
+Count each prompt answered by the policy as one decision. A card and its target form one action. A prompt with only one option still uses one decision, one discount step and one value target. Its action probability is one, so its direct policy gradient and entropy are zero. Track the number of these prompts separately. Internal game effects that present no prompt, evaluation games and repeated PPO passes do not consume the budget. Report wall time separately.
 
 ## Bernstein curriculum
 
@@ -65,15 +67,56 @@ The default implementation runs in a single process. With torchrun, replicas spl
 
 Use a synchronous Rust batch through PyO3 with PyTorch inference. Worker count, concurrent environments and device are runtime settings. Logical chunks need not run simultaneously. Check deterministic replay, legal actions, observation visibility, floor credit and checkpoint recovery before benchmarking throughput.
 
+### Which actions the policy controls
+
+The Rust adapter uses [run prompts](src/prompts.rs) and [combat actions](src/combat.rs) directly. It bypasses Spire Mentor’s learning driver. Each legal action has a distinct token and execution index. The model pads to the longest list in each batch. It has no fixed candidate count, truncation or merging rule. With two identical playable cards, two legal targets per card and End Turn, the policy scores five actions. Separate copies therefore give that play more aggregate probability at equal logits.
+
+| Prompt | Choices |
+|---|---|
+| Rewards | Take or skip individual items, including gold, in any order. Proceed when the screen allows it. A card-removal reward can be cancelled. |
+| Crystal Sphere | Choose a tool and a fogged cell on the 11 × 11 board. The initial 97 fogged cells give 194 actions. The [encoder](src/features.rs) supplies visible tiles, coordinates and remaining uses. It supplies no hidden contents, coverage scores or recommended clicks. |
+| Potions | Use eligible potions outside combat and discard by slot wherever the game permits. Combat potion use and discards have separate actions. |
+| Driftwood | Reroll an eligible card offer once, pick a card or skip. |
+| Events | Include legal choices that immediately kill the player or abandon the run, even if another choice is safe. |
+| Claws | Select zero to six eligible cards individually, then confirm. The player controls both the count and the cards. |
+
+A prompt is an input requested by the pinned simulator. Game effects that take place without a screen still resolve internally. The headless defaults for ordinary card reward skips and campfire selections remain in effect. Skipping a card offer consumes it, and the Smith and Cook menus do not include a back button.
+
+The policy controls End Turn throughout combat. Training and evaluation impose no turn, fight or game length limit. Only game outcomes end episodes. Rollout boundaries pause live games, and a training budget limits the experiment. A repeated cycle can keep a greedy evaluation open indefinitely. Long games also increase checkpoint replay time.
+
+Available memory and the simulator’s data types still constrain execution. For example, the pinned engine represents the index of an individual card in a pending combat selection with eight bits. A screen with 256 cards and a skip has 257 valid actions. A card at index 256 cannot be represented, so the adapter reports an error before the engine can select the wrong card. Training surfaces simulator errors and evaluation records them separately from losses.
+
+### Reward
+
 $$
-r_t=0.01\,\Delta F_t+0.10\,\Delta B_t+\mathbf{1}\{\text{run won on this transition}\}.
+r_t=0.01\,\Delta F_t+\mathbf{1}\{\text{run won on this transition}\}.
 $$
 
-Count each newly completed floor ($\Delta F_t$) once, including noncombat rooms. The upstream floor counter increments on entry. Pay when returning to the map, moving past a room during forced actions, or winning. Death in the current room earns no floor credit for that room.
+Count each newly completed floor ($\Delta F_t$) once, including noncombat rooms. The upstream floor counter increments on entry. Pay when returning to the map, entering the next room directly, or winning. Death in the current room earns no floor credit for that room.
 
-Count each defeated boss encounter ($\Delta B_t$) once, as soon as the fight is won. Both Act 3 fights at A10 count separately. Entering a boss room, losing the fight or collecting loot earns no boss bonus. Credit victory once per run. The final boss, floor and victory together pay +1.11.
+Track defeated bosses as a metric only. Both Act 3 fights at A10 count separately. Boss floors receive the same +0.01 as other floors. Credit victory once per run. The final floor and victory together pay +1.01.
 
 Preserve floor and boss counts across pauses and restores. Keep the coefficients constant. HP, individual enemy kills, elites and death earn no additional reward.
+
+## Inductive bias
+
+One learned policy answers every player prompt. The strongest remaining game-specific assumptions are in **what the model sees**. For example, it can compare the minimum number of fights on the way to a rest site without traversing the map itself. It still has to learn when that matters.
+
+| Source | Information or preference introduced |
+|---|---|
+| [Combat inputs][combat-inputs] | The encoder computes live damage and block previews, damage against a specific target, target HP plus block, the sum of visible enemy attacks and how much exceeds current block. The last quantity is a simple subtraction. Other game effects can change the actual HP loss. |
+| [Map inputs][map-inputs] | Each route can carry eight statistics, including minimum and maximum numbers of elites and rest sites. The encoder includes up to 40 reachable map nodes. This limit applies to map observations only. |
+| [Event inputs][event-inputs] | Available previews summarize changes in gold, HP, maximum HP and gains or losses of relics, potions and cards. The tokenizer masks extra gains from a rolled relic. The policy receives no ranking of the options. |
+| [Compression][deck-inputs] | The noncombat deck groups matching cards with a count. Some card bundles expose just the first card and bundle size. The generic position feature saturates at 63. Separate action indices can therefore have similar or identical features. |
+| [Action distribution](python/sts2net/model.py) | With five equal logits in the two-card example, the two ways to hit one target have a combined probability of 40%, and End Turn has 20%. Greedy evaluation takes the first maximum on a tie. |
+| Objective and sampling | One completed floor is worth 1% of a win before discounting. A longer loss can earn more than a shorter loss. Starting at A0, balancing characters and counting every prompt determine which examples receive training time. |
+
+The [feature filter](src/features.rs) excludes the privileged stream, legacy RL2 summaries, future intent forecasts, tactical killability, simulated end-turn HP loss and three death-related estimates. These exclusions do not remove the current-turn arithmetic above. The effect of any retained feature on win rate is unknown without a controlled comparison.
+
+[combat-inputs]: https://github.com/tfriedel/spire-mentor/blob/afe80c52af115e71fb256d9357bad2a326ea2c2d/sts2-rs/crates/sts2-e2e/src/sctx.rs#L692-L706
+[map-inputs]: https://github.com/tfriedel/spire-mentor/blob/afe80c52af115e71fb256d9357bad2a326ea2c2d/sts2-rs/crates/sts2-e2e/src/tokens.rs#L1678-L1802
+[event-inputs]: https://github.com/tfriedel/spire-mentor/blob/afe80c52af115e71fb256d9357bad2a326ea2c2d/sts2-rs/crates/sts2-e2e/src/tokens.rs#L1820-L1873
+[deck-inputs]: https://github.com/tfriedel/spire-mentor/blob/afe80c52af115e71fb256d9357bad2a326ea2c2d/sts2-rs/crates/sts2-e2e/src/tokens.rs#L1592-L1631
 
 ## Model and optimization
 
@@ -83,9 +126,11 @@ Preserve floor and boss counts across pauses and restores. Keep the coefficients
 | Medium | 256 | 4 | 4 | 64 | 1,024 |
 | Large | 512 | 8 | 8 | 64 | 2,048 |
 
-Small, Medium and Large have 1,239,745, 4,013,249 and 26,095,297 trainable parameters respectively. Each visible entity starts as a 64-dimensional sum of categorical embeddings and weighted numeric features. Numeric values use a signed log transform. Project this sum to model width, then apply the shared pre-LayerNorm entity Transformer. Include learned character and Ascension embeddings in the global token. Encode player-visible resources, cards, enemies, powers, items, map and room options. Exclude hidden draw order, future random outcomes, simulator seeds and strategic recommendations.
+Small, Medium and Large have 1,242,241, 4,015,745 and 26,097,793 trainable parameters respectively. Each visible entity starts as a 64-dimensional sum of categorical embeddings and weighted numeric features. The encoder applies a signed log transform to the simulator’s continuous feature columns. Board counters, tile offsets and potion slot numbers use their original scale. Project this sum to model width, then apply the shared pre-LayerNorm entity Transformer. Include learned character and Ascension embeddings in the global token. Encode player-visible resources, cards, enemies, powers, items, map and room options. Exclude hidden draw order, future random outcomes, simulator seeds and strategic recommendations.
 
-Use a single softmax over complete legal actions and one scalar return critic. Train with one GAE stream across combat and strategic decisions. The current study excludes auxiliary losses, distillation, multiplayer, tree search and mixtures of experts.
+The [model](python/sts2net/model.py) uses a 13,038-row embedding table. The encoder applies bidirectional self-attention to the current observation, including its action tokens. Position information comes from explicit features such as hand slots and map coordinates. Each block uses a GELU feed-forward layer with four times the model width. There is no recurrent state.
+
+The actor applies a shared linear score to each action token and adds a learned per-action-kind scalar initialized to zero. The 128 entries in this bias table index action types. A single softmax covers every legal candidate. [Training](python/sts2net/ppo.py) samples from this distribution, while [evaluation](python/sts2net/evaluation.py) takes its argmax. The critic reads the global token. Use one GAE stream across combat and strategic decisions. The current study excludes auxiliary losses, distillation, multiplayer, tree search and mixtures of experts.
 
 | PPO-Clip setting | Value |
 |---|---:|
@@ -101,18 +146,20 @@ Use a single softmax over complete legal actions and one scalar return critic. T
 | Target approximate KL | 0.012 |
 | Advantage normalization | Enabled |
 
+Adam uses the PyTorch defaults for the remaining parameters, including betas (0.9, 0.999), epsilon 1e-8 and zero weight decay. Each full rollout yields 96 global minibatches per epoch. At most 288 optimizer steps reuse those 24,576 decisions. If the global approximate KL exceeds 0.012, skip that minibatch and stop optimization for the rollout. The decision budget advances by the number collected.
+
 ## Evaluation
 
-Compare the final checkpoints at exactly $N$ decisions. Evaluate complete fresh runs on matched held-out game seeds for each character and Ascension. Choose the highest-logit legal class for all policies. Draw the same panel from the upper half of the 31-bit seed range for every cell. All training games use the lower half. Evaluation is independent of the curriculum.
+Compare the final checkpoints at exactly $N$ decisions. Evaluate complete fresh runs on matched held-out game seeds for each character and Ascension. Choose the highest-logit legal action for all policies. Draw the same panel from the upper half of the 31-bit seed range for every cell. All training games use the lower half. Evaluation is independent of the curriculum.
 
 - **Primary** — A10 full-run win rate. For each character, compare its specialist with the generalist on the same seeds. Average the six paired win-rate differences with equal character weights.
 - **Secondary** — Win rate averaged equally over all 66 character–Ascension combinations, plus per-level results, floors completed, decisions per run and throughput.
 - **Reporting** — Save paired outcomes and report unfinished games and errors separately. Distinguish uncertainty across evaluation games from variation across independent training seeds.
 
-A missing, failed or capped run leaves its paired comparison incomplete. For A10, report the standard error of paired differences across held-out seeds, averaging over the six characters within each seed. Variation across training seeds requires repeating the experiment with independent initializations.
+A missing, failed or unfinished run leaves its paired comparison incomplete. For A10, report the standard error of paired differences across held-out seeds, averaging over the six characters within each seed. Variation across training seeds requires repeating the experiment with independent initializations.
 
 ## Build changes
 
-Use a separate experiment directory for v0.115.0. Spire Mentor keeps the v0.114.0 vocabulary and feature layout and selects the v0.115.0 card types and hit counts. The adapter therefore retains its observation and action schema. Keep v0.114.0 checkpoints and results with their original engine. Never resume or compare runs across builds.
+Use a fresh experiment directory for `public-bags-v2/player-actions-v2`. The new input features, action indices and decision counts make older checkpoints incompatible with both evaluation and resume, even on the same game version. Keep old results with their original code and simulator.
 
-For future upgrades, verify that the simulator and end-to-end driver support all six characters. Update the Cargo pins and build selection, check the feature layout and run the full verification suite before training.
+For future upgrades, verify all six characters against the pinned simulator. Update the Cargo pins and build selection, check the feature layout and run the full verification suite before training.

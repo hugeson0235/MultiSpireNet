@@ -1,4 +1,4 @@
-"""Keep games alive between chunks. A checkpoint stores only seeds and legal class indices."""
+"""Keep games alive between chunks and replay each chosen action when restoring."""
 
 import hashlib
 from dataclasses import dataclass
@@ -32,14 +32,10 @@ class Seeds:
 
 
 def reward(previous: int, completed: int, outcome: str | None, bosses_defeated: int = 0) -> float:
-    """Called once per action including its forced follow-ups, before resetting."""
+    """Credit one chosen action before resetting any finished game."""
     if completed < previous or bosses_defeated < 0 or outcome not in (None, "lost", "won"):
         raise ValueError("invalid game transition")
-    return (
-        REWARDS["floor"] * (completed - previous)
-        + REWARDS["boss"] * bosses_defeated
-        + REWARDS["win"] * (outcome == "won")
-    )
+    return REWARDS["floor"] * (completed - previous) + REWARDS["win"] * (outcome == "won")
 
 
 def check(frame: _native.Frame, seed: int) -> None:
@@ -117,7 +113,7 @@ class Games:
             ends.append(frame.outcome is not None)
             stats["floors"] += frame.completed - lane.frame.completed
             stats["bosses"] += bosses
-            stats["forced"] += frame.steps - lane.frame.steps - 1
+            stats["single_option_decisions"] += int(lane.frame.choices == 1)
             if frame.outcome is None:
                 lane.history.append(choice)
                 lane.frame = frame
