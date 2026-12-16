@@ -48,11 +48,30 @@ def reward(
         or outcome not in (None, "lost", "won", "stalemate")
     ):
         raise ValueError("invalid game transition")
-    coefficients = REWARDS if encounter_rewards else LEGACY_REWARDS
-    credit = coefficients["floor"] * (completed - previous)
-    if encounter_rewards:
-        credit += coefficients["elite"] * elites_defeated + coefficients["boss"] * bosses_defeated
-    return credit + coefficients["win"] * (outcome == "won")
+    floors = completed - previous
+    won = outcome == "won"
+    if not encounter_rewards:
+        return LEGACY_REWARDS["floor"] * floors + LEGACY_REWARDS["win"] * won
+
+    # Only resolved floors enter the reward ledger. A victory replaces the
+    # final boss payment, even if that combat ended several decisions ago.
+    if not floors:
+        return REWARDS["win"] if won else 0.0
+    if bosses_defeated + elites_defeated > floors:
+        raise ValueError("more encounters than cleared floors")
+    if won:
+        floors -= 1
+        if bosses_defeated:
+            bosses_defeated -= 1
+        elif elites_defeated:
+            elites_defeated -= 1
+    regular = floors - elites_defeated - bosses_defeated
+    return (
+        REWARDS["floor"] * regular
+        + REWARDS["elite"] * elites_defeated
+        + REWARDS["boss"] * bosses_defeated
+        + REWARDS["win"] * won
+    )
 
 
 def check(frame: _native.Frame, seed: int) -> None:
@@ -84,6 +103,8 @@ class Lane:
         }
         if encounter_rewards:
             record["elites"] = self.frame.elites
+            record["cleared_elites"] = self.frame.cleared_elites
+            record["cleared_bosses"] = self.frame.cleared_bosses
         return record
 
 
@@ -136,8 +157,8 @@ class Games:
                     lane.frame.completed,
                     frame.completed,
                     frame.outcome,
-                    bosses_defeated=bosses,
-                    elites_defeated=elites,
+                    bosses_defeated=frame.cleared_bosses - lane.frame.cleared_bosses,
+                    elites_defeated=frame.cleared_elites - lane.frame.cleared_elites,
                     encounter_rewards=self.encounter_rewards,
                 )
             )

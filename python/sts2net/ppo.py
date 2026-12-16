@@ -54,6 +54,7 @@ def collect(
         "episodes": 0,
         "episode_floors": 0,
         "episode_decisions": 0,
+        "reward_cents": 0,
         "stalemates": 0,
         "single_option_decisions": 0,
     }
@@ -64,6 +65,7 @@ def collect(
         dist = Categorical(logits=logits, validate_args=False)
         action = dist.sample()
         reward, done = games.step(active, action.tolist(), stats)
+        stats["reward_cents"] += round(100 * sum(reward))
         rows.extend(current)
         actions.append(action)
         logps.append(dist.log_prob(action))

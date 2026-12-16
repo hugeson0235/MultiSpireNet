@@ -34,6 +34,8 @@ struct Frame {
     completed: i32,
     elites: usize,
     bosses: usize,
+    cleared_elites: usize,
+    cleared_bosses: usize,
     steps: u64,
     outcome: Option<String>,
     detail: Option<String>,
@@ -77,8 +79,19 @@ fn defeated_encounters(run: &RunManager, completed: i32) -> (usize, usize) {
     } else {
         completed
     };
+    encounters_through(run, through)
+}
+
+// Reward only cleared floors. An open reward screen or the final dialogue
+// may separate the end of combat from the decision that clears the floor.
+fn encounters_through(run: &RunManager, through: i32) -> (usize, usize) {
     let (mut elites, mut bosses) = (0, 0);
-    for room in state.map_point_history.iter().take(through as usize) {
+    for room in run
+        .run_state
+        .map_point_history
+        .iter()
+        .take(through as usize)
+    {
         match room.room_type {
             RoomType::Elite => elites += 1,
             RoomType::Boss => bosses += 1,
@@ -109,6 +122,7 @@ impl Game {
     }
 
     fn status(&self) -> Frame {
+        let (cleared_elites, cleared_bosses) = encounters_through(&self.run, self.completed);
         Frame {
             data: vec![],
             choices: self.actions.len(),
@@ -116,6 +130,8 @@ impl Game {
             completed: self.completed,
             elites: self.elites,
             bosses: self.bosses,
+            cleared_elites,
+            cleared_bosses,
             steps: self.steps as u64,
             outcome: None,
             detail: None,
@@ -421,7 +437,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build, cleared, defeated_encounters, env, RoomType, BUILD};
+    use super::{build, cleared, defeated_encounters, encounters_through, env, RoomType, BUILD};
     use sts2_core::{
         map::{MapCoord, MapPointType},
         CombatState,
@@ -466,6 +482,7 @@ mod tests {
         assert_eq!(defeated_encounters(&run, 0), (0, 0));
         run.combat.as_mut().unwrap().player_won = true;
         assert_eq!(defeated_encounters(&run, 0), (1, 0));
+        assert_eq!(encounters_through(&run, 0), (0, 0));
         for (row, previous) in [(14, 0), (15, 1)] {
             assert!(run.run_state.add_visited_coord(
                 MapCoord::new(3, row),
@@ -479,6 +496,8 @@ mod tests {
             combat.is_over = true;
             combat.player_won = true;
             assert_eq!(defeated_encounters(&run, entered - 1), (1, previous + 1));
+            assert_eq!(encounters_through(&run, entered - 1), (1, previous));
+            assert_eq!(encounters_through(&run, entered), (1, previous + 1));
             run.combat = None;
             assert_eq!(defeated_encounters(&run, entered), (1, previous + 1));
         }

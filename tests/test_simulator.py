@@ -50,14 +50,20 @@ def test_turning_rooms_into_rewards_once():
     assert reward(1, 1, None) == 0
     assert reward(1, 2, None) == 0.01
     assert reward(1, 1, "lost") == 0
-    assert reward(1, 3, "won") == 1.02
-    assert reward(15, 15, None, 1) == pytest.approx(0.10)
-    assert reward(15, 16, None, 1) == pytest.approx(0.11)
-    assert reward(8, 9, None, elites_defeated=1) == pytest.approx(0.03)
-    assert reward(45, 46, "won", 1) == pytest.approx(1.11)
-    assert reward(0, 45, "won", 3, 5) == pytest.approx(1.85)
-    assert reward(0, 46, "won", 4) == pytest.approx(1.86)
+    assert reward(1, 3, "won") == 1.01
+    assert reward(15, 15, None, 1) == 0
+    assert reward(45, 46, "won") == 1.0
+    assert reward(45, 46, "won", 1) == 1.0
+    # At A10 the penultimate boss and the winning boss occupy two floors.
+    assert reward(44, 46, "won", 2) == pytest.approx(1.10)
+    assert reward(45, 46, "won", 1, encounter_rewards=False) == 1.01
+    assert reward(15, 16, None, 1) == pytest.approx(0.10)
+    assert reward(8, 9, None, elites_defeated=1) == pytest.approx(0.02)
+    assert reward(0, 45, "won", 3, 5) == pytest.approx(1.67)
+    assert reward(0, 46, "won", 4) == pytest.approx(1.72)
     assert all(reward(f, f + 1, None) == 0.01 for f in range(46))
+    with pytest.raises(ValueError, match="more encounters"):
+        reward(0, 1, None, 2)
     with pytest.raises(ValueError):
         reward(0, 1, "error")
     with pytest.raises(ValueError):
@@ -75,13 +81,13 @@ def test_elite_defeat_across_reward_screen_and_restore(bonuses):
     games._reset([(0, 44, 2, 0, [0] * 69)])
     stats = Counter()
     assert games.lanes[0].frame.elites == 0
-    assert games.step([0], [0], stats) == ([0.02 if bonuses else 0.0], [False])
+    assert games.step([0], [0], stats) == ([0.0], [False])
     assert stats["elites"] == 1 and stats["floors"] == stats["bosses"] == 0
     saved = games.state()
     assert ("elites" in saved["lanes"][0]) == bonuses
     restored = Games(0, 1, encounter_rewards=bonuses)
     restored.restore(saved)
-    for expected in (0, 0, 0, 0.01):
+    for expected in (0, 0, 0, 0.02 if bonuses else 0.01):
         assert (
             games.step([0], [0], stats)
             == restored.step([0], [0], Counter())
@@ -111,9 +117,10 @@ def test_boss_bonus_paid_once_across_reward_screen_and_restore():
             break
     frame = games.lanes[0].frame
     assert (frame.floor, frame.completed, frame.bosses) == (16, 15, 1)
-    assert value == pytest.approx(0.10)
+    assert frame.cleared_bosses == 0
+    assert value == 0
     assert stats["elites"] == 0
-    assert total == pytest.approx(0.25)
+    assert total == pytest.approx(0.15)
 
     saved = games.state()
     restored = Games(0, 1)
@@ -125,7 +132,8 @@ def test_boss_bonus_paid_once_across_reward_screen_and_restore():
         total += rewards[0]
     assert games.lanes[0].frame.floor == 17
     assert stats["bosses"] == 1
-    assert total == pytest.approx(0.26)
+    assert games.lanes[0].frame.cleared_bosses == 1
+    assert total == pytest.approx(0.25)
     saved["lanes"][0]["bosses"] = 0
     with pytest.raises(ValueError, match="replay diverged"):
         restored.restore(saved)

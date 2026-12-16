@@ -139,7 +139,7 @@ class Trainer:
             "format": FORMAT,
             "config": self.config.settings,
             "engine": ENGINE,
-            "rewards": self.config.rewards,
+            **self.config.reward_metadata,
             "versions": versions(),
             "device": self.device.type,
             "threads": torch.get_num_threads(),
@@ -157,8 +157,8 @@ class Trainer:
 
     def resume(self, path: Path) -> None:
         data = load(path)
-        if data.get("rewards") != self.config.rewards:
-            raise ValueError("resume requires the same reward coefficients")
+        if any(data.get(k) != v for k, v in self.config.reward_metadata.items()):
+            raise ValueError("resume requires the same reward rule and coefficients")
         if data["config"] != self.config.settings or data["schedule_sha256"] != digest(self.levels):
             raise ValueError("resume requires the same budget, policy and curriculum")
         if not np.array_equal(data["schedule"].numpy(), self.levels):

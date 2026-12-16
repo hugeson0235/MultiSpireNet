@@ -92,6 +92,13 @@ class Config:
         return REWARDS if self.encounter_rewards else LEGACY_REWARDS
 
     @property
+    def reward_metadata(self) -> dict:
+        metadata = {"rewards": self.rewards}
+        if self.encounter_rewards:
+            metadata["reward_rule"] = "highest_per_floor"
+        return metadata
+
+    @property
     def common(self) -> dict:
         return {k: v for k, v in self.settings.items() if k not in ("size", "policy")}
 
@@ -116,7 +123,7 @@ def plan(config: Config, root: Path) -> np.ndarray:
     levels = curriculum(config)
     metadata = {
         "engine": ENGINE,
-        "rewards": config.rewards,
+        **config.reward_metadata,
         "config": config.common,
         "schedule_sha256": digest(levels),
         "decisions_by_level": decisions_by_level(config, levels),

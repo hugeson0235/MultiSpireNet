@@ -7,14 +7,14 @@ Train a Transformer with PPO on solo Slay the Spire 2 runs through [Spire Mentor
 | Model | 26,097,793 parameters, width 512, 8 layers, 8 heads |
 | Training decisions | 999,997,440 total, 166,666,240 per character |
 | Curriculum | A0 to A10, degree-10 Bernstein blend over the entire budget |
-| Reward | +0.01 per floor cleared, +0.02 per elite defeat, +0.10 per boss defeat and +1 per win |
+| Reward | One payment per cleared floor. Regular +0.01, elite +0.02, boss +0.10, victory +1.00 |
 | Discount and GAE | γ = 1.0, λ = 0.99 |
 | Rollout | 32 groups × 6 lanes × 128 decisions, 40,690 updates |
 | Primary evaluation | Greedy A10 win rate on held-out seeds |
 
 Each player prompt counts as one training decision, including a prompt with only one legal action. The Transformer scores a variable number of actions. Identical cards in different hand slots keep separate entries. Reusing samples in PPO leaves the decision count unchanged.
 
-The [rewards](SPECIFICATION.md#reward) add up. An elite floor pays +0.03 and a boss floor pays +0.11. Winning the final boss encounter, clearing its floor and winning the run together pay **+1.11**. Each event pays once, even when reward screens separate them.
+Each cleared floor earns only its highest applicable [reward](SPECIFICATION.md#reward). The winning floor pays **+1.00 total**. At A10 the two final bosses occupy separate floors. The first pays +0.10 and the winning floor pays +1.00.
 
 The policy decides when to take rewards, reopen offers, cancel selections, reroll or end a turn. After 10 consecutive completed combat rounds without an HP decrease for the player or any enemy, the simulator terminates the episode as a stalemate. Block and damage taken by Osty do not reset the streak. A greedy policy can still loop indefinitely by opening and closing the same offer. The encoder still supplies [derived features](SPECIFICATION.md#inductive-bias), including damage previews and route statistics. The floor bonus and the order of difficulties also shape learning.
 
@@ -81,14 +81,14 @@ For one GPU, replace the torchrun prefix through `-m sts2net` with `sts2net`. Us
 
 To run the [PPO stability experiment](experiments/ppo_stability.md) settings from scratch, use a new root and pass `--lr 1e-6 --minibatch 512 --entropy-coef 0.002` to both `plan` and `train`. Repeat these options when resuming. Omitting the options selects the original defaults of 1e-4, 256 and 0.002.
 
-New experiments use a fixed reward for each floor, regardless of depth. When resuming a compatible run that used only floor and win rewards, `--resume` keeps those rewards and its original γ of 0.9999. Use a fresh root for the new settings.
+Floor depth never changes the payout. The manifest and checkpoint record the `highest_per_floor` rule. Earlier additive runs require their original code. When resuming a compatible run that used only floor and win rewards, `--resume` keeps those rewards and its original γ of 0.9999. Use a fresh root for the new settings.
 
 For long observations on a memory-limited GPU, add `--checkpoint-tokens 65536` to `train`. With 512 rows per GPU, this recomputes Transformer activations during backpropagation when the longest padded sequence reaches 128 tokens, including the global token. It trades extra computation on those minibatches for lower peak memory. The setting is optional and can change on resume. Use `--save-every 5` separately to save the training state every five updates.
 
 ### What gets saved
 
 - `experiment.json` and `levels.npy` record one configuration and schedule for the whole comparison. The training seed and budget determine the schedule before the first decision.
-- `large/generalist/metrics.jsonl` records cumulative decisions and Ascension counts. Each update also logs `rollout_decisions`, `single_option_decisions`, optimizer samples, completed floors, defeated elites and bosses, wins, `stalemates` and timing. Stalemates count as terminal episodes and give no extra reward. The log reports the mean KL of accepted minibatches in `approx_kl` and the rejected minibatch’s KL in `kl_at_stop` when early stopping fires. Divide the sum of single-option counts by the sum of rollout counts for the fraction of prompts with one legal action. Throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
+- `large/generalist/metrics.jsonl` records cumulative decisions and Ascension counts. Each update also logs `rollout_decisions`, `single_option_decisions`, optimizer samples, completed floors, defeated elites and bosses, wins, `stalemates` and timing. The actual reward paid in that rollout is `reward_cents / 100`. Stalemates count as terminal episodes and give no extra reward. The log reports the mean KL of accepted minibatches in `approx_kl` and the rejected minibatch’s KL in `kl_at_stop` when early stopping fires. Divide the sum of single-option counts by the sum of rollout counts for the fraction of prompts with one legal action. Throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
 - `large/generalist/latest.pt` is written atomically after the first update, every 50 updates by default and at a requested stop. It contains model and optimizer weights, reward coefficients, the schedule and position, and each process's random state and unfinished games. Replaying seeds and action histories must reproduce each observation digest, step count and saved floor, elite and boss counts.
 
 Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Start a fresh run directory for the `public-bags-v2/player-actions-v3` schema. Checkpoints with an earlier engine or schema require their original code for evaluation or resume. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.

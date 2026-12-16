@@ -88,6 +88,7 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path, legacy):
     trainer = Trainer(cfg, levels, CPU, 1)
     first = trainer.train_one()
     assert first["bosses"] == first["elites"] == 0
+    assert first["reward_cents"] == first["floors"]
     assert 0 < first["single_option_decisions"] < first["decisions"]
     assert first["optimizer_samples"] == cfg.epochs * 72
     assert first["decisions"] == sum(first["decisions_by_level"]) == 72
@@ -111,6 +112,11 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path, legacy):
         assert "encounter_rewards" not in data["config"]
     else:
         assert data["rewards"] == {"floor": 0.01, "elite": 0.02, "boss": 0.1, "win": 1.0}
+        assert data.pop("reward_rule") == "highest_per_floor"
+        torch.save(data, checkpoint)
+        with pytest.raises(ValueError, match="reward rule"):
+            resumed.resume(checkpoint)
+        data["reward_rule"] = "highest_per_floor"
     data["rewards"]["boss"] = 0.30
     torch.save(data, checkpoint)
     with pytest.raises(ValueError, match="reward"):
@@ -144,6 +150,7 @@ def test_resume_preserves_legacy_objective_and_new_plan_uses_bonuses(tmp_path):
     assert load(path)["rewards"] == {"floor": 0.01, "win": 1.0}
     manifest = _run(parser().parse_args(["plan", *args, "--root", str(tmp_path / "fresh")]))
     assert manifest["config"]["gamma"] == 1 and manifest["config"]["gae_lambda"] == 0.99
+    assert manifest["reward_rule"] == "highest_per_floor"
     assert manifest["rewards"] == {"floor": 0.01, "elite": 0.02, "boss": 0.1, "win": 1.0}
 
 

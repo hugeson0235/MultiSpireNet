@@ -95,15 +95,18 @@ Combat card offers keep all candidates. The adapter restores full indices before
 
 ### Reward
 
-$$
-r_t=0.01\,\Delta F_t+0.02\,\Delta E_t+0.10\,\Delta B_t+\mathbf{1}\{\text{run won on this transition}\}.
-$$
+Each cleared floor receives exactly one reward. Choose the first matching row.
 
-$\Delta F_t$ counts newly cleared floors, including noncombat rooms. The engine increments its floor counter on entry. Credit the floor when returning to the map, entering the next room directly or winning. Every floor pays the same amount. Death in the current room gives no credit for that floor.
+| Cleared floor | Total reward |
+|---|---:|
+| Run victory | +1.00 |
+| Other boss | +0.10 |
+| Elite | +0.02 |
+| Any other floor, including noncombat rooms | +0.01 |
 
-$\Delta E_t$ and $\Delta B_t$ count newly defeated elite and boss encounters. Use the resolved room type and count a won encounter once, even when the reward screen stays open. Both Act 3 boss fights at A10 count separately. The floor, encounter and victory payments can occur on separate decisions. Together they pay +0.03 for an elite floor, +0.11 for a boss floor and +1.11 for a winning final boss floor.
+The engine increments its floor counter on entry. Pay on returning to the map, entering the next room directly or winning. Use the resolved room type. Combat statistics record a defeated elite or boss immediately, while the reward waits for floor completion. This keeps a kill, a reward screen and the closing dialogue on the same floor from earning separate payments. At A10 the two Act 3 bosses occupy distinct floors. The first pays +0.10 and the winning floor pays +1.00.
 
-Keep the counters across pauses and restores. Reset them at the start of each game. Individual enemies, HP changes and deaths give no additional reward. New experiments use an undiscounted return. Compatible runs started with the previous floor and victory rewards retain those coefficients and $\gamma=0.9999$ on resume.
+Sum the payments if one decision clears multiple floors. Floor depth, individual enemies and HP changes have no effect. Death or a stalemate leaves the current floor unpaid. Preserve the counters across checkpoints and reset them for each new game. The experiment manifest and checkpoint store `highest_per_floor` to distinguish this rule from earlier additive runs. Compatible runs that only rewarded floor clears and victories keep their original coefficients and $\gamma=0.9999$ on resume.
 
 ## Inductive bias
 
@@ -116,7 +119,7 @@ One learned policy answers every player prompt. The strongest remaining game-spe
 | [Event inputs][event-inputs] | Available previews summarize changes in gold, HP, maximum HP and gains or losses of relics, potions and cards. The tokenizer masks extra gains from a rolled relic. The policy receives no ranking of the options. |
 | [Compression][deck-inputs] | The noncombat deck groups matching cards with a count. Some card bundles expose just the first card and bundle size. The generic position feature saturates at 63. Separate action indices can therefore have similar or identical features. |
 | [Action distribution](python/sts2net/model.py) | With five equal logits in the two-card example, the two ways to hit one target have a combined probability of 40%, and End Turn has 20%. Greedy evaluation takes the first maximum on a tie. |
-| Objective and sampling | A floor, an elite and a boss are worth 1%, 2% and 10% of the victory bonus respectively. A longer loss can earn more than a shorter loss. Starting at A0, balancing characters and counting every prompt determine which examples receive training time. |
+| Objective and sampling | A regular, elite or nonfinal boss floor pays 1%, 2% or 10% of the winning floor reward respectively. A longer loss can earn more than a shorter loss. Starting at A0, balancing characters and counting every prompt determine which examples receive training time. |
 
 The [feature filter](src/features.rs) excludes the privileged stream, legacy RL2 summaries, future intent forecasts, tactical killability, simulated end-turn HP loss and three death-related estimates. These exclusions do not remove the current-turn arithmetic above. The effect of any retained feature on win rate is unknown without a controlled comparison.
 
