@@ -65,7 +65,7 @@ SpireZero's public [actor][zero-actor] and [training loop][zero-collector] can r
 
 ### Rewards and game versions
 
-Wang et al.’s [SpireZero manuscript][zero-paper] is the closest reward study. Extended Data Table 1 gives +0.01 per floor, +0.20 per act boss and +1 for winning. MultiSpireNet rewards completed floors (+0.01) and run victories (+1). It records boss defeats for analysis. [SpireNet’s training guide][net-train] describes +0.01, +0.10 and +1, alongside elite, death and HP terms, with some training runs reducing shaping over time.
+Wang et al.’s [SpireZero manuscript][zero-paper] is the closest reward study. Extended Data Table 1 gives +0.01 per floor, +0.20 per act boss and +1 for winning. MultiSpireNet rewards completed floors (+0.01), defeated elites (+0.02), defeated bosses (+0.10) and run victories (+1). [SpireNet’s training guide][net-train] describes +0.01, +0.10 and +1, alongside elite, death and HP terms, with some training runs reducing shaping over time.
 
 In SpireZero’s Extended Data Fig. 2c, the authors branched from a trained agent and removed the progression bonuses. Win-only training finished 0.7 percentage points below the control after another 860M steps and averaged 0.5 points above it across four readings. That experiment leaves two questions open. Can win-only learning get started from random weights? How much does the boss bonus alone help?
 

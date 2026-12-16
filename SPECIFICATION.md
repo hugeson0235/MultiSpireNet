@@ -4,7 +4,7 @@
 
 **Question.** Under equal training decision budgets, how does Transformer size affect the performance of character specialists and a shared generalist in solo Slay the Spire 2?
 
-**Current build.** Use game v0.115.0 through [Spire Mentor at afe80c5](https://github.com/tfriedel/spire-mentor/tree/afe80c52af115e71fb256d9357bad2a326ea2c2d). The [local engine patch](engine/player-input.patch) applies to this revision at build time. The Rust adapter selects this build on every worker. The checkpoint includes the revision, core and tokenizer source hashes, observation and action schema, framework versions, optimizer, model and rollout state. Keep the engine and dependency locks fixed throughout a comparison.
+**Current build.** Use game v0.115.0 through [Spire Mentor at afe80c5](https://github.com/tfriedel/spire-mentor/tree/afe80c52af115e71fb256d9357bad2a326ea2c2d). The [player input patch](engine/player-input.patch) and [combat progress patch](engine/stalemate.patch) apply to this revision at build time. The Rust adapter selects this build on every worker. The checkpoint includes the revision, core and tokenizer source hashes, observation and action schema, framework versions, optimizer, model and rollout state. Keep the engine and dependency locks fixed throughout a comparison.
 
 **First run.** Large generalist (Mixed), trained from scratch. This run measures how one shared model performs across the six characters. A size or specialization comparison requires the additional policies below. The CLI starts one selected policy per invocation.
 
@@ -87,21 +87,23 @@ Game rules still resolve effects that require no player input. Examples include 
 
 An [inline choice](engine/src/player_input.rs) pauses the enclosing action before the engine can substitute its first legal card. The adapter retains the state from before that action and the answers given so far. It replays that action on a private copy until the next prompt or completion. Only the completed attempt commits its effects. Replaying an answer consumes no extra decisions, RNG draws or rewards.
 
-The policy controls End Turn throughout combat. Training and evaluation impose no turn, fight or game length limit. Only game outcomes end episodes. Rollout boundaries pause live games, and a training budget limits the experiment. A repeated cycle can keep a greedy evaluation open indefinitely. Long games also increase checkpoint replay time.
+The policy controls End Turn throughout combat. Training and evaluation end the episode as a `stalemate` after **10 consecutive completed combat rounds** in which neither the player nor any enemy loses HP. Any HP loss by one of those characters breaks the streak, even if healed in the same round. Block loss, Osty HP changes, extra turns within a round and individual prompts do not count as round boundaries. Each combat starts a new counter. Replay reconstructs it across checkpoints and rollout boundaries.
+
+The action ending the tenth quiet round consumes one decision, gives no additional reward and ends the return stream. The next training episode uses a fresh seed at the same character and difficulty. The evaluation report includes stalemates among unfinished games and excludes them from the win-rate denominator. A stalemate leaves a paired comparison incomplete. No global step limit applies. A cycle outside combat can still keep a greedy evaluation open indefinitely.
 
 Combat card offers keep all candidates. The adapter restores full indices before tokenization. When the policy picks a card beyond slot 255, the engine swaps that card into an unused byte slot for resolution. Previous picks keep their slots. Tests exercise 301 cards plus skip and a 300-card multi-pick. The engine still stores the *number of picks within one effect* in a byte. Available memory and the simulator's fidelity remain practical limits. Training surfaces simulator errors and evaluation records them separately from losses.
 
 ### Reward
 
 $$
-r_t=0.01\,\Delta F_t+\mathbf{1}\{\text{run won on this transition}\}.
+r_t=0.01\,\Delta F_t+0.02\,\Delta E_t+0.10\,\Delta B_t+\mathbf{1}\{\text{run won on this transition}\}.
 $$
 
-Count each newly completed floor ($\Delta F_t$) once, including noncombat rooms. The upstream floor counter increments on entry. Pay when returning to the map, entering the next room directly, or winning. Death in the current room earns no floor credit for that room.
+$\Delta F_t$ counts newly cleared floors, including noncombat rooms. The engine increments its floor counter on entry. Credit the floor when returning to the map, entering the next room directly or winning. Every floor pays the same amount. Death in the current room gives no credit for that floor.
 
-Track defeated bosses as a metric only. Both Act 3 fights at A10 count separately. Boss floors receive the same +0.01 as other floors. Credit victory once per run. The final floor and victory together pay +1.01.
+$\Delta E_t$ and $\Delta B_t$ count newly defeated elite and boss encounters. Use the resolved room type and count a won encounter once, even when the reward screen stays open. Both Act 3 boss fights at A10 count separately. The floor, encounter and victory payments can occur on separate decisions. Together they pay +0.03 for an elite floor, +0.11 for a boss floor and +1.11 for a winning final boss floor.
 
-Preserve floor and boss counts across pauses and restores. Keep the coefficients constant. HP, individual enemy kills, elites and death earn no additional reward.
+Keep the counters across pauses and restores. Reset them at the start of each game. Individual enemies, HP changes and deaths give no additional reward. New experiments use an undiscounted return. Compatible runs started with the previous floor and victory rewards retain those coefficients and $\gamma=0.9999$ on resume.
 
 ## Inductive bias
 
@@ -114,7 +116,7 @@ One learned policy answers every player prompt. The strongest remaining game-spe
 | [Event inputs][event-inputs] | Available previews summarize changes in gold, HP, maximum HP and gains or losses of relics, potions and cards. The tokenizer masks extra gains from a rolled relic. The policy receives no ranking of the options. |
 | [Compression][deck-inputs] | The noncombat deck groups matching cards with a count. Some card bundles expose just the first card and bundle size. The generic position feature saturates at 63. Separate action indices can therefore have similar or identical features. |
 | [Action distribution](python/sts2net/model.py) | With five equal logits in the two-card example, the two ways to hit one target have a combined probability of 40%, and End Turn has 20%. Greedy evaluation takes the first maximum on a tie. |
-| Objective and sampling | One completed floor is worth 1% of a win before discounting. A longer loss can earn more than a shorter loss. Starting at A0, balancing characters and counting every prompt determine which examples receive training time. |
+| Objective and sampling | A floor, an elite and a boss are worth 1%, 2% and 10% of the victory bonus respectively. A longer loss can earn more than a shorter loss. Starting at A0, balancing characters and counting every prompt determine which examples receive training time. |
 
 The [feature filter](src/features.rs) excludes the privileged stream, legacy RL2 summaries, future intent forecasts, tactical killability, simulated end-turn HP loss and three death-related estimates. These exclusions do not remove the current-turn arithmetic above. The effect of any retained feature on win rate is unknown without a controlled comparison.
 
@@ -139,7 +141,7 @@ The actor applies a shared linear score to each action token and adds a learned 
 
 | PPO-Clip setting | Value |
 |---|---:|
-| Discount $\gamma$ | 0.9999 |
+| Discount $\gamma$ | 1.0 |
 | GAE $\lambda$ | 0.99 |
 | Clip | 0.20 |
 | Adam learning rate | 0.0001 |

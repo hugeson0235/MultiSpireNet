@@ -46,7 +46,17 @@ def collect(
     """Collect a whole number of six-chunk groups under one frozen policy."""
     policy.eval()
     active = games.activate(slots(config, levels))
-    stats = {"floors": 0, "bosses": 0, "wins": 0, "episodes": 0, "single_option_decisions": 0}
+    stats = {
+        "floors": 0,
+        "elites": 0,
+        "bosses": 0,
+        "wins": 0,
+        "episodes": 0,
+        "episode_floors": 0,
+        "episode_decisions": 0,
+        "stalemates": 0,
+        "single_option_decisions": 0,
+    }
     rows, actions, logps, values, rewards, ends = [], [], [], [], [], []
     for _ in range(config.horizon):
         current = games.observe(active)
@@ -93,7 +103,7 @@ def optimize(
     adv = (adv - mean) / (variance.sqrt() + 1e-8)
     total = torch.zeros(4, device=device)
     optimized = 0
-    stopped = False
+    kl_at_stop = None
     for _ in range(config.epochs):
         order = torch.randperm(n, device="cpu")
         for indices in order.split(config.minibatch // replicas):
@@ -105,7 +115,7 @@ def optimize(
             ratio = log_ratio.exp()
             approx_kl = parallel.total((ratio - 1 - log_ratio).mean().detach()) / replicas
             if approx_kl.item() > config.target_kl:
-                stopped = True
+                kl_at_stop = approx_kl.item()
                 break
             clipped = ratio.clamp(1 - config.clip, 1 + config.clip)
             actor = -torch.minimum(ratio * adv[idx], clipped * adv[idx]).mean()
@@ -121,7 +131,7 @@ def optimize(
             optimizer.step()
             total += torch.stack((actor, critic, entropy, approx_kl)).detach() * len(indices)
             optimized += len(indices)
-        if stopped:
+        if kl_at_stop is not None:
             break
     if optimized == 0:
         raise RuntimeError("behavior and learner disagree before the first PPO update")
@@ -134,4 +144,11 @@ def optimize(
             strict=True,
         )
     )
-    return {**metrics, "kl_stop": stopped, "optimizer_samples": optimized}
+    # approx_kl averages accepted minibatches only. A one-step update can
+    # report zero there even when the following minibatch is far over target.
+    return {
+        **metrics,
+        "kl_stop": kl_at_stop is not None,
+        "kl_at_stop": kl_at_stop,
+        "optimizer_samples": optimized,
+    }

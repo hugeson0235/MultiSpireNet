@@ -7,21 +7,22 @@ Train a Transformer with PPO on solo Slay the Spire 2 runs through [Spire Mentor
 | Model | 26,097,793 parameters, width 512, 8 layers, 8 heads |
 | Training decisions | 999,997,440 total, 166,666,240 per character |
 | Curriculum | A0 to A10, degree-10 Bernstein blend over the entire budget |
-| Reward | +0.01 per completed floor and +1 per run victory |
+| Reward | +0.01 per floor cleared, +0.02 per elite defeat, +0.10 per boss defeat and +1 per win |
+| Discount and GAE | γ = 1.0, λ = 0.99 |
 | Rollout | 32 groups × 6 lanes × 128 decisions, 40,690 updates |
 | Primary evaluation | Greedy A10 win rate on held-out seeds |
 
 Each player prompt counts as one training decision, including a prompt with only one legal action. The Transformer scores a variable number of actions. Identical cards in different hand slots keep separate entries. Reusing samples in PPO leaves the decision count unchanged.
 
-Training tracks boss defeats as a metric. Clearing a boss floor earns the usual +0.01. The final floor and victory together earn **+1.01**.
+The [rewards](SPECIFICATION.md#reward) add up. An elite floor pays +0.03 and a boss floor pays +0.11. Winning the final boss encounter, clearing its floor and winning the run together pay **+1.11**. Each event pays once, even when reward screens separate them.
 
-The policy decides when to take rewards, reopen offers, cancel selections, reroll or end a turn. A greedy policy can loop indefinitely by opening and closing the same offer. The encoder still supplies [derived features](SPECIFICATION.md#inductive-bias), including damage previews and route statistics. The floor bonus and the order of difficulties also shape learning.
+The policy decides when to take rewards, reopen offers, cancel selections, reroll or end a turn. After 10 consecutive completed combat rounds without an HP decrease for the player or any enemy, the simulator terminates the episode as a stalemate. Block and damage taken by Osty do not reset the streak. A greedy policy can still loop indefinitely by opening and closing the same offer. The encoder still supplies [derived features](SPECIFICATION.md#inductive-bias), including damage previews and route statistics. The floor bonus and the order of difficulties also shape learning.
 
 [Experiment specification](SPECIFICATION.md) · [한국어 상세 명세](docs/specification.ko.md) · [Compute budget](docs/budget.md) · [Related work](docs/related-work.md)
 
 ## Install
 
-Use Python 3.11–3.13, [uv](https://docs.astral.sh/uv/), Git, a C linker and [rustup](https://rustup.rs/). Rustup reads the pinned toolchain from `rust-toolchain.toml`. The first build fetches the simulator from GitHub. The [build script](engine/build.rs) verifies the pinned core, copies it into the build directory and applies the [player input patch](engine/player-input.patch) there. The Cargo checkout stays unchanged. For a vendored build, set `STS2_CORE_SOURCE` to the matching `sts2-core` directory.
+Use Python 3.11–3.13, [uv](https://docs.astral.sh/uv/), Git, a C linker and [rustup](https://rustup.rs/). Rustup reads the pinned toolchain from `rust-toolchain.toml`. The first build fetches the simulator from GitHub. The [build script](engine/build.rs) verifies the pinned core, copies it into the build directory and applies the [player input](engine/player-input.patch) and [combat progress](engine/stalemate.patch) patches there. The Cargo checkout stays unchanged. For a vendored build, set `STS2_CORE_SOURCE` to the matching `sts2-core` directory.
 
 ```bash
 # CPU development and inference
@@ -78,13 +79,19 @@ torchrun --standalone --nproc-per-node=4 -m sts2net train \
 
 For one GPU, replace the torchrun prefix through `-m sts2net` with `sts2net`. Use a fresh directory for each experiment. For multiple processes, the total groups, groups per rollout and global minibatch must all divide evenly among the processes. The optional `--bf16` uses mixed precision in the Transformer. Log probabilities, GAE and losses stay in float32.
 
+To run the [PPO stability experiment](experiments/ppo_stability.md) settings from scratch, use a new root and pass `--lr 1e-6 --minibatch 512 --entropy-coef 0.002` to both `plan` and `train`. Repeat these options when resuming. Omitting the options selects the original defaults of 1e-4, 256 and 0.002.
+
+New experiments use a fixed reward for each floor, regardless of depth. When resuming a compatible run that used only floor and win rewards, `--resume` keeps those rewards and its original γ of 0.9999. Use a fresh root for the new settings.
+
+For long observations on a memory-limited GPU, add `--checkpoint-tokens 65536` to `train`. With 512 rows per GPU, this recomputes Transformer activations during backpropagation when the longest padded sequence reaches 128 tokens, including the global token. It trades extra computation on those minibatches for lower peak memory. The setting is optional and can change on resume. Use `--save-every 5` separately to save the training state every five updates.
+
 ### What gets saved
 
 - `experiment.json` and `levels.npy` record one configuration and schedule for the whole comparison. The training seed and budget determine the schedule before the first decision.
-- `large/generalist/metrics.jsonl` records cumulative decisions and Ascension counts. Each update also logs `rollout_decisions`, `single_option_decisions`, optimizer samples, completed floors, defeated bosses, wins and timing. Divide the sum of single-option counts by the sum of rollout counts for the fraction of prompts with one legal action. Throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
-- `large/generalist/latest.pt` is written atomically after the first update, every 50 updates by default and at a requested stop. It contains model and optimizer weights, reward coefficients, the schedule and position, and each process's random state and unfinished games. Replaying seeds and action histories must reproduce each observation digest, floor and boss counts and step count.
+- `large/generalist/metrics.jsonl` records cumulative decisions and Ascension counts. Each update also logs `rollout_decisions`, `single_option_decisions`, optimizer samples, completed floors, defeated elites and bosses, wins, `stalemates` and timing. Stalemates count as terminal episodes and give no extra reward. The log reports the mean KL of accepted minibatches in `approx_kl` and the rejected minibatch’s KL in `kl_at_stop` when early stopping fires. Divide the sum of single-option counts by the sum of rollout counts for the fraction of prompts with one legal action. Throughput includes rollouts and optimization. Checkpoint I/O and evaluation add wall time.
+- `large/generalist/latest.pt` is written atomically after the first update, every 50 updates by default and at a requested stop. It contains model and optimizer weights, reward coefficients, the schedule and position, and each process's random state and unfinished games. Replaying seeds and action histories must reproduce each observation digest, step count and saved floor, elite and boss counts.
 
-Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Start a fresh run directory for the `public-bags-v2/player-actions-v3` schema. Older checkpoints, including previous v0.115.0 models, require their original code for evaluation or resume. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
+Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Start a fresh run directory for the `public-bags-v2/player-actions-v3` schema. Checkpoints with an earlier engine or schema require their original code for evaluation or resume. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
 
 ## Evaluate and compare
 
@@ -93,7 +100,7 @@ sts2net eval runs/v0.115.0/large-0/large/generalist/latest.pt --device cpu \
   --games 100 --seed 42 --out runs/v0.115.0/large-0/generalist.json
 ```
 
-Here `--games 100` means **100 held-out seeds per cell**, or 6,600 games for a generalist. A specialist plays only its 11 cells. Reports preserve every seed, outcome, decision count and completed floor count. There is no evaluation step limit. A greedy policy that repeats a cycle can keep a game open indefinitely. Reports count simulator errors separately from losses.
+Here `--games 100` means **100 held-out seeds per cell**, or 6,600 games for a generalist. A specialist plays only its 11 cells. Reports preserve every seed, outcome, decision count and completed floor count. Evaluation applies the same 10-round combat rule as training. The report includes stalemates in `unfinished` and also shows their count separately. Win rates use wins and losses only. There is no general step limit, so a cycle outside combat can keep a game open indefinitely.
 
 To compare with specialists, train and evaluate `ironclad`, `silent`, `defect`, `regent`, `necrobinder` and `fool` with the same root, size and settings. Change only `--policy` and the evaluation output name. Combine the seven evaluation reports for one model size and training seed.
 

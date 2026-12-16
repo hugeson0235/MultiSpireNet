@@ -5,7 +5,6 @@ import math
 import statistics
 import time
 from collections import Counter
-from dataclasses import asdict
 from itertools import product
 from pathlib import Path
 
@@ -27,7 +26,8 @@ def summarize(rows: list[dict]) -> dict:
         "games": len(rows),
         "won": counts["won"],
         "lost": counts["lost"],
-        "unfinished": counts["unfinished"] + counts["capped"],
+        "unfinished": counts["unfinished"] + counts["capped"] + counts["stalemate"],
+        "stalemates": counts["stalemate"],
         "errors": counts["error"],
         "win_rate": counts["won"] / len(done) if done else None,
         "mean_floors": statistics.mean(r["floors"] for r in done) if done else None,
@@ -139,7 +139,7 @@ def evaluate(
     rows = play(model, device, tasks, batch_size, workers)
     elapsed = time.perf_counter() - start
     return {
-        "config": asdict(config),
+        "config": config.settings,
         "engine": ENGINE,
         "schedule_sha256": schedule,
         "trained_decisions": decisions,
@@ -161,7 +161,7 @@ def compare(paths: list[Path]) -> dict:
     reference = None
     for path in paths:
         data = json.loads(path.read_text())
-        cfg = Config(**data["config"])
+        cfg = Config.from_settings(data["config"])
         if cfg.policy in indices or data["trained_decisions"] != cfg.budget:
             raise ValueError("need one final checkpoint per policy")
         shared = {

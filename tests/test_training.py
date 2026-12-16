@@ -1,3 +1,4 @@
+import json
 import struct
 from dataclasses import replace
 from pathlib import Path
@@ -78,12 +79,15 @@ def test_gae_chunk_bootstrap_and_terminal_boundary():
     torch.testing.assert_close(adv, expected - values)
 
 
-def test_exact_cpu_resume_with_unfinished_games(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_exact_cpu_resume_with_unfinished_games(tmp_path, legacy):
     cfg = Config(size="small", horizon=12, groups=1, budget=216, minibatch=36)
+    if legacy:
+        cfg = replace(cfg, gamma=0.9999, encounter_rewards=False)
     levels = curriculum(cfg)
     trainer = Trainer(cfg, levels, CPU, 1)
     first = trainer.train_one()
-    assert first["bosses"] == 0
+    assert first["bosses"] == first["elites"] == 0
     assert 0 < first["single_option_decisions"] < first["decisions"]
     assert first["optimizer_samples"] == cfg.epochs * 72
     assert first["decisions"] == sum(first["decisions_by_level"]) == 72
@@ -102,8 +106,12 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path):
     with pytest.raises(ValueError, match="same budget"):
         Trainer(other, curriculum(other), CPU, 1).resume(checkpoint)
     data = load(checkpoint)
-    assert data["rewards"] == {"floor": 0.01, "win": 1.0}
-    data["rewards"]["boss"] = 0.10
+    if legacy:
+        assert data["rewards"] == {"floor": 0.01, "win": 1.0}
+        assert "encounter_rewards" not in data["config"]
+    else:
+        assert data["rewards"] == {"floor": 0.01, "elite": 0.02, "boss": 0.1, "win": 1.0}
+    data["rewards"]["boss"] = 0.30
     torch.save(data, checkpoint)
     with pytest.raises(ValueError, match="reward"):
         resumed.resume(checkpoint)
@@ -119,6 +127,26 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path):
         load(checkpoint)
 
 
+def test_resume_preserves_legacy_objective_and_new_plan_uses_bonuses(tmp_path):
+    from sts2net.cli import _run, parser
+
+    old = Config(
+        size="small", budget=144, groups=1, horizon=12, gamma=0.9999, encounter_rewards=False
+    )
+    path = train(old, tmp_path, CPU, 1, resume=False, save_every=1, max_updates=1)
+    args = ["--budget", "144", "--groups", "1", "--horizon", "12"]
+    with pytest.raises(ValueError, match="settings changed"):
+        _run(parser().parse_args(["plan", *args, "--root", str(tmp_path)]))
+    cmd = ["train", *args, "--root", str(tmp_path), "--size", "small", "--threads", "1"]
+    _run(parser().parse_args([*cmd, "--resume"]))
+    _, cfg, decisions, _ = load_policy(path, CPU)
+    assert cfg == old and decisions == old.budget
+    assert load(path)["rewards"] == {"floor": 0.01, "win": 1.0}
+    manifest = _run(parser().parse_args(["plan", *args, "--root", str(tmp_path / "fresh")]))
+    assert manifest["config"]["gamma"] == 1 and manifest["config"]["gae_lambda"] == 0.99
+    assert manifest["rewards"] == {"floor": 0.01, "elite": 0.02, "boss": 0.1, "win": 1.0}
+
+
 def test_pause_does_not_replan_or_round_final_rollout(tmp_path: Path):
     cfg = Config(size="small", horizon=4, groups=2, budget=72, minibatch=24)
     path = train(cfg, tmp_path, CPU, 1, resume=False, save_every=10, max_updates=1)
@@ -128,12 +156,79 @@ def test_pause_does_not_replan_or_round_final_rollout(tmp_path: Path):
         train(cfg, tmp_path, CPU, 1, resume=False, save_every=10, max_updates=1)
     log = path.parent / "metrics.jsonl"
     original = log.read_text()
+    assert json.loads(original)["timestamp"] > 0
     log.write_text(original + "interrupted")
     train(cfg, tmp_path, CPU, 1, resume=True, save_every=10, max_updates=None)
     assert "interrupted" not in log.read_text()
     assert len(log.read_text().splitlines()) == 2
     assert load_policy(path, CPU)[2] == cfg.budget
     assert np.array_equal(load(path)["schedule"].numpy(), curriculum(cfg))
+
+
+def test_cli_ppo_options_apply_to_plan_training_and_resume(tmp_path):
+    from sts2net.cli import _run, parser
+
+    args = [
+        "--root",
+        str(tmp_path),
+        "--horizon",
+        "4",
+        "--groups",
+        "1",
+        "--budget",
+        "48",
+        "--minibatch",
+        "12",
+        "--lr",
+        "1e-6",
+        "--entropy-coef",
+        "0.005",
+    ]
+    plan = _run(parser().parse_args(["plan", *args]))
+    assert plan["config"]["lr"] == 1e-6
+    assert plan["config"]["entropy_coef"] == 0.005
+    cmd = ["train", *args, "--size", "small", "--threads", "1", "--max-updates", "1"]
+    path = Path(_run(parser().parse_args(cmd))["checkpoint"])
+    for position in (1, 2):
+        state = load(path)
+        assert state["position"] == position
+        assert state["config"]["minibatch"] == 12
+        assert state["config"]["entropy_coef"] == 0.005
+        assert state["optimizer"]["param_groups"][0]["lr"] == state["config"]["lr"] == 1e-6
+        if position == 1:
+            with pytest.raises(ValueError, match="settings changed"):
+                _run(parser().parse_args([*cmd, "--resume", "--lr", "1e-4"]))
+            with pytest.raises(ValueError, match="checkpoint-tokens"):
+                _run(parser().parse_args([*cmd, "--resume", "--checkpoint-tokens", "0"]))
+            _run(parser().parse_args([*cmd, "--resume", "--checkpoint-tokens", "1"]))
+
+
+@pytest.mark.parametrize("bf16", [False, True])
+def test_activation_checkpointing_preserves_outputs_and_gradients(bf16):
+    frames = _native.Batch(1).reset([(i, i, i, 0, []) for i in range(3)])
+    inputs = collate([Observation.decode(frame, i, 0) for i, frame in enumerate(frames)])
+    policy = Policy("small", bf16=bf16)
+    calls = []
+    policy.blocks[0].register_forward_pre_hook(lambda *_: calls.append(1))
+
+    def step():
+        calls.clear()
+        policy.zero_grad(set_to_none=True)
+        logits, values = policy(inputs)
+        (logits[:, 0].mean() + values.mean()).backward()
+        return [logits.detach(), values.detach(), *(p.grad for p in policy.parameters())]
+
+    baseline = step()
+    assert len(calls) == 1
+    padded_tokens = inputs.entities.numel() + len(frames)
+    policy.checkpoint_tokens = padded_tokens + 1
+    step()
+    assert len(calls) == 1
+    policy.checkpoint_tokens = padded_tokens
+    actual = step()
+    assert len(calls) == 2
+    for expected, observed in zip(baseline, actual, strict=True):
+        torch.testing.assert_close(observed, expected, atol=0, rtol=0)
 
 
 def test_bfloat16_forward_retains_float32_policy_and_value():
@@ -144,3 +239,32 @@ def test_bfloat16_forward_retains_float32_policy_and_value():
     assert scores.dtype == value.dtype == torch.float32
     (scores.mean() + value.mean()).backward()
     assert torch.isfinite(policy.actor.weight.grad).all()
+
+
+def test_kl_at_stop_reports_rejected_minibatch(monkeypatch):
+    from sts2net import ppo
+
+    class BinaryPolicy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scores = torch.nn.Parameter(torch.zeros(2))
+
+        def forward(self, inputs):
+            return self.scores.expand(len(inputs), 2), torch.zeros(len(inputs))
+
+    monkeypatch.setattr(ppo, "collate", lambda rows, device: rows)
+    model = BinaryPolicy()
+    actions = torch.tensor([0, 1, 0, 1])
+    rollout = ppo.Rollout(
+        [None] * 4,
+        actions,
+        torch.full((4,), -np.log(2)),
+        torch.tensor([1.0, -1.0, 1.0, -1.0]),
+        torch.zeros(4),
+        {},
+    )
+    config = Config(minibatch=2)
+    stats = ppo.optimize(config, model, torch.optim.SGD(model.parameters(), lr=2.0), rollout)
+    assert stats["kl_stop"] and stats["kl_at_stop"] > config.target_kl
+    assert stats["optimizer_samples"] == 2
+    assert stats["approx_kl"] == pytest.approx(0.0, abs=1e-7)

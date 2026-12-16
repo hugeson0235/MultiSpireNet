@@ -14,13 +14,15 @@ from .model import SIZES
 CHARACTERS = tuple(_native.CHARACTERS)
 POLICIES = (*CHARACTERS, "generalist")
 DEFAULT_BUDGET = 999_997_440
-REWARDS = {"floor": 0.01, "win": 1.0}
+REWARDS = {"floor": 0.01, "elite": 0.02, "boss": 0.1, "win": 1.0}
+LEGACY_REWARDS = {"floor": 0.01, "win": 1.0}
 ENGINE = {
     "game": _native.GAME_VERSION,
     "revision": _native.ENGINE_REV,
     "core": _native.CORE_HASH,
     "e2e": _native.E2E_HASH,
     "schema": _native.SCHEMA,
+    "stalemate_rounds": _native.STALEMATE_ROUNDS,
 }
 
 
@@ -34,7 +36,7 @@ class Config:
     groups: int = 32
     minibatch: int = 256
     bf16: bool = False
-    gamma: float = 0.9999
+    gamma: float = 1.0
     gae_lambda: float = 0.99
     clip: float = 0.2
     lr: float = 1e-4
@@ -43,12 +45,17 @@ class Config:
     entropy_coef: float = 0.002
     max_norm: float = 1.0
     target_kl: float = 0.012
+    encounter_rewards: bool = True
 
     def __post_init__(self):
         if self.size not in SIZES or self.policy not in POLICIES:
             raise ValueError("unknown model size or policy")
         if not 0 <= self.seed < 2**32:
             raise ValueError("seed must be an unsigned 32-bit integer")
+        if not math.isfinite(self.lr) or self.lr < 0:
+            raise ValueError("learning rate must be finite and nonnegative")
+        if not math.isfinite(self.entropy_coef) or self.entropy_coef < 0:
+            raise ValueError("entropy coefficient must be finite and nonnegative")
         if min(self.horizon, self.groups, self.minibatch, self.epochs) < 1:
             raise ValueError("batch dimensions and epochs must be positive")
         if self.budget % self.group_size or self.total_groups < 2:
@@ -68,9 +75,25 @@ class Config:
             return tuple(range(6))
         return (CHARACTERS.index(self.policy),) * 6
 
+    @classmethod
+    def from_settings(cls, settings: dict) -> "Config":
+        # Checkpoints predating encounter bonuses have no flag.
+        return cls(**({"encounter_rewards": False} | settings))
+
+    @property
+    def settings(self) -> dict:
+        settings = asdict(self)
+        if not self.encounter_rewards:
+            del settings["encounter_rewards"]
+        return settings
+
+    @property
+    def rewards(self) -> dict:
+        return REWARDS if self.encounter_rewards else LEGACY_REWARDS
+
     @property
     def common(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if k not in ("size", "policy")}
+        return {k: v for k, v in self.settings.items() if k not in ("size", "policy")}
 
 
 def curriculum(config: Config) -> np.ndarray:
@@ -93,7 +116,7 @@ def plan(config: Config, root: Path) -> np.ndarray:
     levels = curriculum(config)
     metadata = {
         "engine": ENGINE,
-        "rewards": REWARDS,
+        "rewards": config.rewards,
         "config": config.common,
         "schedule_sha256": digest(levels),
         "decisions_by_level": decisions_by_level(config, levels),

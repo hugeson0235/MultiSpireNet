@@ -32,6 +32,7 @@ struct Frame {
     choices: usize,
     floor: i32,
     completed: i32,
+    elites: usize,
     bosses: usize,
     steps: u64,
     outcome: Option<String>,
@@ -46,6 +47,7 @@ struct Game {
     grant_picks: i64,
     cache: TokCache,
     completed: i32,
+    elites: usize,
     bosses: usize,
     pending: Option<Pending>,
 }
@@ -68,19 +70,22 @@ fn cleared(entered: i32, at_map: bool, won: bool) -> i32 {
 
 // History records room entry and persists across acts and room transitions. A won
 // fight counts immediately, even while its floor is still on the reward screen.
-fn defeated_bosses(run: &RunManager, completed: i32) -> usize {
+fn defeated_encounters(run: &RunManager, completed: i32) -> (usize, usize) {
     let state = &run.run_state;
     let through = if run.combat.as_ref().is_some_and(|fight| fight.player_won) {
         state.total_floor
     } else {
         completed
     };
-    state
-        .map_point_history
-        .iter()
-        .take(through as usize)
-        .filter(|room| room.room_type == RoomType::Boss)
-        .count()
+    let (mut elites, mut bosses) = (0, 0);
+    for room in state.map_point_history.iter().take(through as usize) {
+        match room.room_type {
+            RoomType::Elite => elites += 1,
+            RoomType::Boss => bosses += 1,
+            _ => {}
+        }
+    }
+    (elites, bosses)
 }
 
 impl Game {
@@ -97,6 +102,7 @@ impl Game {
             log: IntentLog::new(),
             grant_picks: 0,
             completed: 0,
+            elites: 0,
             bosses: 0,
             pending: None,
         }
@@ -108,6 +114,7 @@ impl Game {
             choices: self.actions.len(),
             floor: self.run.run_state.total_floor,
             completed: self.completed,
+            elites: self.elites,
             bosses: self.bosses,
             steps: self.steps as u64,
             outcome: None,
@@ -127,12 +134,31 @@ impl Game {
             won,
         ));
         // The final fight disappears while the Architect's dialogue is open.
-        self.bosses = self.bosses.max(defeated_bosses(&self.run, self.completed));
+        let (elites, bosses) = defeated_encounters(&self.run, self.completed);
+        self.elites = self.elites.max(elites);
+        self.bosses = self.bosses.max(bosses);
         if self.run.is_over() {
             self.actions.clear();
             let mut frame = self.status();
             frame.outcome = Some(if won { "won" } else { "lost" }.into());
             return Ok(frame);
+        }
+
+        // CombatState is cloned when an inline choice is retried. Its round
+        // counter therefore follows the committed action, including on replay.
+        if let Some(fight) = &self.run.combat {
+            if !fight.is_over && fight.combat_log.hp_progress.stalled() {
+                self.actions.clear();
+                return Ok(Frame {
+                    outcome: Some("stalemate".into()),
+                    detail: Some(format!(
+                        "{} consecutive rounds without player or enemy HP loss through round {}",
+                        sts2_core::stalemate::LIMIT,
+                        fight.round.saturating_sub(1)
+                    )),
+                    ..self.status()
+                });
+            }
         }
 
         let prompt = prompts::current(
@@ -241,7 +267,12 @@ impl Game {
 
     fn restore(&mut self, history: Vec<usize>) -> Result<Frame, String> {
         for choice in history {
-            self.observe(true)?;
+            let frame = self.observe(true)?;
+            // A pre-rule history can extend past the first stalemate. Stop
+            // there so migration can retire the lane without replaying a loop.
+            if frame.outcome.as_deref() == Some("stalemate") {
+                return Ok(frame);
+            }
             self.apply(choice)?;
         }
         self.frame()
@@ -374,6 +405,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CORE_HASH", sts2_core::SRC_HASH)?;
     m.add("E2E_HASH", sts2_e2e::SRC_HASH)?;
     m.add("SCHEMA", features::SCHEMA)?;
+    m.add("STALEMATE_ROUNDS", sts2_core::stalemate::LIMIT)?;
     m.add("N_FEATURES", features::N_FEATURES)?;
     m.add(
         "CHARACTERS",
@@ -389,7 +421,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build, cleared, defeated_bosses, env, RoomType, BUILD};
+    use super::{build, cleared, defeated_encounters, env, RoomType, BUILD};
     use sts2_core::{
         map::{MapCoord, MapPointType},
         CombatState,
@@ -418,9 +450,22 @@ mod tests {
     }
 
     #[test]
-    fn consecutive_boss_rooms_each_count_once() {
+    fn resolved_elite_and_consecutive_boss_rooms_each_count_once() {
         let _scope = build::Scope::enter(BUILD);
         let mut run = env::new_run_for(42, env::characters_for(BUILD)[0], 10);
+        // Count the resolved room, even if it was marked unknown on the map.
+        assert!(run.run_state.add_visited_coord(
+            MapCoord::new(3, 7),
+            Some(MapPointType::Unknown),
+            Some(RoomType::Elite),
+        ));
+        run.combat = Some(CombatState {
+            is_over: true,
+            ..CombatState::default()
+        });
+        assert_eq!(defeated_encounters(&run, 0), (0, 0));
+        run.combat.as_mut().unwrap().player_won = true;
+        assert_eq!(defeated_encounters(&run, 0), (1, 0));
         for (row, previous) in [(14, 0), (15, 1)] {
             assert!(run.run_state.add_visited_coord(
                 MapCoord::new(3, row),
@@ -429,13 +474,13 @@ mod tests {
             ));
             run.combat = Some(CombatState::default());
             let entered = run.run_state.total_floor;
-            assert_eq!(defeated_bosses(&run, entered - 1), previous);
+            assert_eq!(defeated_encounters(&run, entered - 1), (1, previous));
             let combat = run.combat.as_mut().unwrap();
             combat.is_over = true;
             combat.player_won = true;
-            assert_eq!(defeated_bosses(&run, entered - 1), previous + 1);
+            assert_eq!(defeated_encounters(&run, entered - 1), (1, previous + 1));
             run.combat = None;
-            assert_eq!(defeated_bosses(&run, entered), previous + 1);
+            assert_eq!(defeated_encounters(&run, entered), (1, previous + 1));
         }
     }
 }

@@ -18,6 +18,12 @@ from sts2net.experiment import (
 from sts2net.simulator import SEED_SPACE, Seeds
 
 
+def test_fresh_training_objective():
+    config = Config()
+    assert config.gamma == 1.0 and config.gae_lambda == 0.99
+    assert config.rewards == {"floor": 0.01, "elite": 0.02, "boss": 0.1, "win": 1.0}
+
+
 def test_full_budget_and_bernstein_exposure():
     config = Config()
     levels = curriculum(config)
@@ -51,6 +57,13 @@ def test_schedule_is_locked_before_the_first_update(tmp_path):
 def test_reject_fractional_or_single_group(budget):
     with pytest.raises(ValueError):
         Config(budget=budget)
+
+
+@pytest.mark.parametrize("field", ["lr", "entropy_coef"])
+@pytest.mark.parametrize("value", [-0.001, float("inf"), float("nan")])
+def test_reject_invalid_ppo_coefficients(field, value):
+    with pytest.raises(ValueError, match="finite and nonnegative"):
+        Config(**{field: value})
 
 
 def test_matched_levels_and_no_slot_aliasing():

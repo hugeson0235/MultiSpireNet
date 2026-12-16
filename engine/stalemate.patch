@@ -1,0 +1,82 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4115,4 +4115,5 @@
+ #[derive(Debug, PartialEq, Eq, Default)]
+ pub struct TurnEvents {
++    pub hp_progress: crate::stalemate::Progress,
+     /// v0.111.0 (GH #803): extra player turns taken this combat. C#
+     /// `CombatManager.SwitchSides` (v0.111.0 Combat/CombatManager.cs:1866-1888)
+@@ -4766,4 +4767,5 @@
+             cards_exhausted_this_turn,
+             cards_exhausted_this_combat,
++            hp_progress,
+             hp_lost_this_turn,
+             unblocked_damage_received_this_combat,
+@@ -4838,4 +4840,5 @@
+             cards_exhausted_this_turn: *cards_exhausted_this_turn,
+             cards_exhausted_this_combat: *cards_exhausted_this_combat,
++            hp_progress: *hp_progress,
+             hp_lost_this_turn: *hp_lost_this_turn,
+             unblocked_damage_received_this_combat: *unblocked_damage_received_this_combat,
+@@ -6167,5 +6170,9 @@
+         // HP silently: no `AfterCurrentHpChanged`, so RedSkull is only
+         // re-probed by the damage above, never by this clamp.
++        let hp_before = self.creatures[idx].current_hp;
+         let delta = self.creatures[idx].lose_max_hp(amount);
++        if self.creatures[idx].current_hp < hp_before {
++            self.note_creature_loss(owner);
++        }
+         // Bead `sts2-rs-73up8` (d03 Phase-2 prereq): mirror
+         // `Creature::lose_max_hp`'s post-state — max_hp shrinks and
+--- a/src/combat_loop.rs
++++ b/src/combat_loop.rs
+@@ -7665,4 +7665,7 @@
+     // and Spite `LostHpThisTurn`.
+     let actual_hp_lost = hp_before_loss - state.player.current_hp;
++    if actual_hp_lost > 0 {
++        state.combat_log.hp_progress.note_loss();
++    }
+     // Forensics only — see `damage_trace`. The enemy-side twin lives at the
+     // `damage::apply_damage_with_final_impl` chokepoint; the player has its
+@@ -8232,4 +8235,5 @@
+     // this pin.
+     state.round = state.round.saturating_add(1);
++    crate::player_input::round_ended(state);
+     // C# `PlayerCombatState.IncrementTurnNumber` runs at the same switch
+     // (CombatManager.cs): Emotion Chip's "last turn" moves along.
+--- a/src/damage.rs
++++ b/src/damage.rs
+@@ -997,4 +997,7 @@
+         )
+     };
++    if post_hp < pre_hp {
++        state.note_creature_loss(target);
++    }
+     // Forensics only — see `damage_trace`. Placed immediately after the HP
+     // write so the row reflects THIS hit, before any death teardown or
+--- a/src/hooks.rs
++++ b/src/hooks.rs
+@@ -2765,4 +2765,7 @@
+                 was_fully_blocked,
+             );
++            if modified > 0 && state.player.current_hp > 0 {
++                state.combat_log.hp_progress.note_loss();
++            }
+             state.player.current_hp -= modified;
+             if state.player.current_hp < 0 {
+@@ -2915,4 +2918,7 @@
+ /// teardown. No `DamageReceivedEntry`: a kill is not a `Damage`.
+ fn kill_player_direct(state: &mut CombatState) {
++    if state.player.current_hp > 0 {
++        state.combat_log.hp_progress.note_loss();
++    }
+     state.player.current_hp = 0;
+     state.sync_creature_block_and_hp_from_player();
+@@ -12034,4 +12040,7 @@
+             // two steps.
+             crate::event_log::flash_player_power(state, PowerKind::TheGambit);
++            if state.player.current_hp > 0 {
++                state.combat_log.hp_progress.note_loss();
++            }
+             state.player.current_hp = 0;
+             state.sync_creature_current_hp_from_player();

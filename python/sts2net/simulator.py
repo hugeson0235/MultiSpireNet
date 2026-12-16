@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import _native, parallel
-from .experiment import REWARDS
+from .experiment import LEGACY_REWARDS, REWARDS
 from .model import Observation
 
 SEED_SPACE = 1 << 30
@@ -31,15 +31,32 @@ class Seeds:
         return self.base + number
 
 
-def reward(previous: int, completed: int, outcome: str | None, bosses_defeated: int = 0) -> float:
+def reward(
+    previous: int,
+    completed: int,
+    outcome: str | None,
+    bosses_defeated: int = 0,
+    elites_defeated: int = 0,
+    *,
+    encounter_rewards: bool = True,
+) -> float:
     """Credit one chosen action before resetting any finished game."""
-    if completed < previous or bosses_defeated < 0 or outcome not in (None, "lost", "won"):
+    if (
+        completed < previous
+        or bosses_defeated < 0
+        or elites_defeated < 0
+        or outcome not in (None, "lost", "won", "stalemate")
+    ):
         raise ValueError("invalid game transition")
-    return REWARDS["floor"] * (completed - previous) + REWARDS["win"] * (outcome == "won")
+    coefficients = REWARDS if encounter_rewards else LEGACY_REWARDS
+    credit = coefficients["floor"] * (completed - previous)
+    if encounter_rewards:
+        credit += coefficients["elite"] * elites_defeated + coefficients["boss"] * bosses_defeated
+    return credit + coefficients["win"] * (outcome == "won")
 
 
 def check(frame: _native.Frame, seed: int) -> None:
-    if frame.outcome not in (None, "won", "lost"):
+    if frame.outcome not in (None, "won", "lost", "stalemate"):
         raise RuntimeError(f"simulator {frame.outcome}, seed={seed}: {frame.detail}")
 
 
@@ -52,8 +69,8 @@ class Lane:
     frame: _native.Frame
     view: Observation
 
-    def record(self) -> dict:
-        return {
+    def record(self, *, encounter_rewards: bool = True) -> dict:
+        record = {
             "seed": self.seed,
             "character": self.character,
             "level": self.level,
@@ -65,12 +82,16 @@ class Lane:
             "choices": self.frame.choices,
             "observation": hashlib.sha256(self.frame.data).hexdigest(),
         }
+        if encounter_rewards:
+            record["elites"] = self.frame.elites
+        return record
 
 
 class Games:
-    def __init__(self, seed: int, workers: int):
+    def __init__(self, seed: int, workers: int, *, encounter_rewards: bool = True):
         self.batch = _native.Batch(workers)
         self.seeds = Seeds(seed)
+        self.encounter_rewards = encounter_rewards
         self.lanes: dict[int, Lane] = {}
 
     def _reset(self, starts: list[tuple[int, int, int, int, list[int]]]) -> None:
@@ -108,10 +129,21 @@ class Games:
         for i, choice, frame in zip(active, choices, frames, strict=True):
             lane = self.lanes[i]
             check(frame, lane.seed)
+            elites = frame.elites - lane.frame.elites
             bosses = frame.bosses - lane.frame.bosses
-            rewards.append(reward(lane.frame.completed, frame.completed, frame.outcome, bosses))
+            rewards.append(
+                reward(
+                    lane.frame.completed,
+                    frame.completed,
+                    frame.outcome,
+                    bosses_defeated=bosses,
+                    elites_defeated=elites,
+                    encounter_rewards=self.encounter_rewards,
+                )
+            )
             ends.append(frame.outcome is not None)
             stats["floors"] += frame.completed - lane.frame.completed
+            stats["elites"] += elites
             stats["bosses"] += bosses
             stats["single_option_decisions"] += int(lane.frame.choices == 1)
             if frame.outcome is None:
@@ -120,7 +152,12 @@ class Games:
                 lane.view = Observation.decode(frame, lane.character, lane.level)
             else:
                 stats["episodes"] += 1
+                # Include the entire finished game, even across rollout boundaries.
+                stats["episode_floors"] += frame.completed
+                stats["episode_decisions"] += len(lane.history) + 1
                 stats["wins"] += int(frame.outcome == "won")
+                if frame.outcome == "stalemate":
+                    stats["stalemates"] += 1
                 starts.append((i, self.seeds.next(), lane.character, lane.level, []))
         self._reset(starts)
         return rewards, ends
@@ -128,7 +165,10 @@ class Games:
     def state(self) -> dict:
         return {
             "position": self.seeds.position,
-            "lanes": {i: lane.record() for i, lane in self.lanes.items()},
+            "lanes": {
+                i: lane.record(encounter_rewards=self.encounter_rewards)
+                for i, lane in self.lanes.items()
+            },
         }
 
     def restore(self, state: dict) -> None:

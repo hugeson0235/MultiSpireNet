@@ -5,3 +5,4 @@ compile_error!("The synchronous player-input bridge requires panic=unwind.");
 include!(concat!(env!("OUT_DIR"), "/src/lib.rs"));
 
 pub mod player_input;
+pub mod stalemate;

@@ -36,10 +36,11 @@ def test_greedy_evaluation_plays_through_terminal_states(tmp_path):
 def test_unfinished_and_errors_are_not_losses():
     rows = [
         {"outcome": outcome, "floors": 1, "decisions": 8}
-        for outcome in ("won", "lost", "error", "capped", "unfinished")
+        for outcome in ("won", "lost", "error", "capped", "unfinished", "stalemate")
     ]
     result = summarize(rows)
-    assert result["win_rate"] == 0.5 and result["unfinished"] == 2 and result["errors"] == 1
+    assert result["stalemates"] == 1
+    assert result["win_rate"] == 0.5 and result["unfinished"] == 3 and result["errors"] == 1
 
 
 def _reports(root):

@@ -7,6 +7,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
 from . import _native
 
@@ -122,6 +123,7 @@ class Policy(nn.Module):
     def __init__(self, size: str, *, bf16: bool = False):
         super().__init__()
         self.bf16 = bf16
+        self.checkpoint_tokens: int | None = None
         width, depth, heads = SIZES[size]
         self.features = nn.EmbeddingBag(_native.N_FEATURES, 64, mode="sum")
         self.stem = nn.Sequential(nn.LayerNorm(64), nn.Linear(64, width))
@@ -148,8 +150,18 @@ class Policy(nn.Module):
         context = self.characters(x.character) + self.ascensions(x.level)
         sequence = torch.cat((context.unsqueeze(1), entities), dim=1)
         valid = F.pad(x.entities != 0, (1, 0), value=True)
+        # One long observation pads the entire minibatch. Recompute block activations
+        # for large training passes without changing the batch or PPO update order.
+        recompute = (
+            self.checkpoint_tokens is not None
+            and torch.is_grad_enabled()
+            and valid.numel() >= self.checkpoint_tokens
+        )
         for block in self.blocks:
-            sequence = block(sequence, valid)
+            if recompute:
+                sequence = checkpoint(block, sequence, valid, use_reentrant=False)
+            else:
+                sequence = block(sequence, valid)
         sequence = self.norm(sequence)
         scores = self.actor(sequence).squeeze(-1).gather(1, x.actions)
         logits = scores + self.kind_bias(x.kinds).squeeze(-1)

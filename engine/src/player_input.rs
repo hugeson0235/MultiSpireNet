@@ -13,8 +13,8 @@ thread_local! {
 
 struct Waiting(Box<CombatState>);
 
-/// Only an unanswered choice interrupts the action. Always remove the thread's
-/// answers before propagating an actual engine panic to its normal handler.
+/// Interrupt at an unanswered choice or a terminal round boundary. Always remove
+/// the thread's answers before propagating a real panic to its normal handler.
 pub fn attempt<T>(
     answers: &[Option<usize>],
     run: impl FnOnce() -> T,
@@ -64,4 +64,13 @@ pub(crate) fn slot(state: &mut CombatState, index: usize) -> Option<u8> {
     let free = (0..=u8::MAX).find(|i| !choice.picked.contains(i))?;
     choice.options.swap(index, usize::from(free));
     Some(free)
+}
+
+/// Use the same action boundary as inline choices. Stop before the next
+/// start-of-turn effects can deal damage, award a victory, or ask for input.
+pub(crate) fn round_ended(state: &mut CombatState) {
+    state.combat_log.hp_progress.finish_round();
+    if state.combat_log.hp_progress.stalled() && ANSWERS.with_borrow(Option::is_some) {
+        resume_unwind(Box::new(Waiting(Box::new(state.clone()))));
+    }
 }

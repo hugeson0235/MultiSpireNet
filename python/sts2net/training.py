@@ -6,7 +6,7 @@ import os
 import platform
 import time
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +14,7 @@ import torch
 from torch.nn.parallel import DistributedDataParallel
 
 from . import parallel
-from .experiment import ENGINE, REWARDS, Config, decisions_by_level, digest, plan
+from .experiment import ENGINE, LEGACY_REWARDS, Config, decisions_by_level, digest, plan
 from .model import Policy
 from .ppo import collect, optimize
 from .simulator import Games
@@ -40,7 +40,7 @@ def load(path: Path) -> dict:
 
 def load_policy(path: Path, device: torch.device) -> tuple[Policy, Config, int, str]:
     data = load(path)
-    config = Config(**data["config"])
+    config = Config.from_settings(data["config"])
     policy = Policy(config.size)
     policy.load_state_dict(data["policy"])
     return (
@@ -76,7 +76,7 @@ class Trainer:
             )
             torch.manual_seed(config.seed + (parallel.rank() + 1) * 1_000_003)
         self.optimizer = torch.optim.Adam(self.policy.parameters(), lr=config.lr)
-        self.games = Games(config.seed, workers)
+        self.games = Games(config.seed, workers, encounter_rewards=config.encounter_rewards)
 
     @property
     def decisions(self) -> int:
@@ -137,9 +137,9 @@ class Trainer:
         tmp = path.with_suffix(".tmp")
         state = {
             "format": FORMAT,
-            "config": asdict(self.config),
+            "config": self.config.settings,
             "engine": ENGINE,
-            "rewards": REWARDS,
+            "rewards": self.config.rewards,
             "versions": versions(),
             "device": self.device.type,
             "threads": torch.get_num_threads(),
@@ -157,9 +157,9 @@ class Trainer:
 
     def resume(self, path: Path) -> None:
         data = load(path)
-        if data.get("rewards") != REWARDS:
+        if data.get("rewards") != self.config.rewards:
             raise ValueError("resume requires the same reward coefficients")
-        if data["config"] != asdict(self.config) or data["schedule_sha256"] != digest(self.levels):
+        if data["config"] != self.config.settings or data["schedule_sha256"] != digest(self.levels):
             raise ValueError("resume requires the same budget, policy and curriculum")
         if not np.array_equal(data["schedule"].numpy(), self.levels):
             raise ValueError("corrupt checkpoint schedule")
@@ -207,14 +207,24 @@ def train(
     resume: bool,
     save_every: int,
     max_updates: int | None,
+    checkpoint_tokens: int | None = None,
 ) -> Path:
     if save_every <= 0 or (max_updates is not None and max_updates <= 0):
         raise ValueError("save-every and max-updates must be positive")
+    if checkpoint_tokens is not None and checkpoint_tokens <= 0:
+        raise ValueError("checkpoint-tokens must be positive")
     run = root / config.size / config.policy
     checkpoint = run / "latest.pt"
     log = run / "metrics.jsonl"
     if resume and not checkpoint.exists():
         raise FileNotFoundError(checkpoint)
+    # Keep the previous objective when resuming a pre-bonus run. Both the
+    # full manifest and the checkpoint must still match before collecting.
+    manifest = root / "experiment.json"
+    if resume and manifest.exists():
+        saved = json.loads(manifest.read_text())
+        if saved["rewards"] == LEGACY_REWARDS and "encounter_rewards" not in saved["config"]:
+            config = replace(config, gamma=0.9999, encounter_rewards=False)
     if not resume and (checkpoint.exists() or (log.exists() and log.stat().st_size)):
         raise FileExistsError(f"{run} already exists, resume or use a new output directory")
     primary = parallel.rank() == 0
@@ -225,6 +235,7 @@ def train(
     if not primary:
         levels = plan(config, root)
     trainer = Trainer(config, levels, device, workers)
+    trainer.policy.checkpoint_tokens = checkpoint_tokens
     if resume:
         trainer.resume(checkpoint)
         if primary:
@@ -235,6 +246,7 @@ def train(
         for i in range(steps):
             metrics = trainer.train_one()
             if primary:
+                metrics["timestamp"] = time.time()
                 line = json.dumps(metrics, allow_nan=False)
                 print(line, file=stream)
                 print(line, flush=True)

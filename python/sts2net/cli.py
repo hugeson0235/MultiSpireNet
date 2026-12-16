@@ -27,6 +27,8 @@ def _experiment(parser):
     parser.add_argument("--horizon", type=int, default=128)
     parser.add_argument("--groups", type=int, default=32, help="six simultaneous lanes per group")
     parser.add_argument("--minibatch", type=int, default=256)
+    parser.add_argument("--lr", type=float, default=Config.lr, help="Adam learning rate")
+    parser.add_argument("--entropy-coef", type=float, default=Config.entropy_coef)
     parser.add_argument("--bf16", action="store_true", help="enable bfloat16 autocast")
 
 
@@ -52,6 +54,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--resume", action="store_true")
     p.add_argument("--max-updates", type=int, help="stop early without rescaling the curriculum")
     p.add_argument("--save-every", type=int, default=50)
+    p.add_argument(
+        "--checkpoint-tokens",
+        type=int,
+        help="recompute block activations at or above this many padded tokens per local minibatch",
+    )
 
     p = commands.add_parser("bench", help="run isolated PPO updates without writing checkpoints")
     _model(p)
@@ -129,6 +136,7 @@ def benchmark(args, device: torch.device) -> dict:
         "decisions": decisions,
         "single_option_decisions": sum(m["single_option_decisions"] for m in metrics),
         "episodes": sum(m["episodes"] for m in metrics),
+        "stalemates": sum(m["stalemates"] for m in metrics),
         "optimizer_samples": sum(m["optimizer_samples"] for m in metrics),
         "rollout_seconds": rollout,
         "optimization_seconds": learning,
@@ -155,6 +163,8 @@ def _run(args) -> dict:
             horizon=args.horizon,
             groups=args.groups,
             minibatch=args.minibatch,
+            lr=args.lr,
+            entropy_coef=args.entropy_coef,
             bf16=args.bf16,
         )
         if args.command == "plan":
@@ -180,6 +190,7 @@ def _run(args) -> dict:
             resume=args.resume,
             save_every=args.save_every,
             max_updates=args.max_updates,
+            checkpoint_tokens=args.checkpoint_tokens,
         )
         return {"checkpoint": str(path)}
     if args.command == "bench":

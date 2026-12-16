@@ -131,6 +131,98 @@ mod tests {
     }
 
     #[test]
+    fn ten_quiet_rounds_ignore_pet_and_block_damage() {
+        use sts2_core::{
+            combat_loop,
+            hooks::{CreatureRef, ValueProps},
+        };
+        let _scope = build::Scope::enter(crate::BUILD);
+        let mut state = first_fight().run.combat.unwrap();
+        for _ in 0..9 {
+            state.combat_log.hp_progress.finish_round();
+            assert!(!state.combat_log.hp_progress.stalled());
+        }
+        let mut blocked = state.clone();
+        blocked.player.block = 99;
+        let hp = blocked.player.current_hp;
+        combat_loop::apply_damage_to_player(
+            &mut blocked,
+            CreatureRef::Nobody,
+            1,
+            ValueProps::UNPOWERED,
+            None,
+        );
+        assert_eq!(blocked.player.current_hp, hp);
+        blocked.combat_log.hp_progress.finish_round();
+        assert!(blocked.combat_log.hp_progress.stalled());
+
+        let pet = state.restore_osty(10, 10, 0);
+        state.note_creature_loss(pet);
+        state.combat_log.hp_progress.finish_round();
+        assert!(state.combat_log.hp_progress.stalled());
+    }
+
+    #[test]
+    fn doom_followed_by_a_revive_breaks_the_streak() {
+        use sts2_core::{hooks, potions::PotionKind};
+        let _scope = build::Scope::enter(crate::BUILD);
+        let mut state = first_fight().run.combat.unwrap();
+        for _ in 0..9 {
+            state.combat_log.hp_progress.finish_round();
+        }
+        state.player.current_hp = 1;
+        state.sync_creature_current_hp_from_player();
+        state.player.potions.push(PotionKind::FairyInABottle);
+        hooks::doom_kill(&mut state, hooks::CreatureRef::Player);
+        assert!(state.player.current_hp > 1);
+        state.combat_log.hp_progress.finish_round();
+        assert!(!state.combat_log.hp_progress.stalled());
+    }
+
+    #[test]
+    fn a_real_hp_drop_resets_the_streak_even_if_healed() {
+        use sts2_core::{
+            combat_loop, damage,
+            hooks::{CreatureRef, ValueProps},
+        };
+        let _scope = build::Scope::enter(crate::BUILD);
+        for player in [false, true] {
+            let mut state = first_fight().run.combat.unwrap();
+            for _ in 0..9 {
+                state.combat_log.hp_progress.finish_round();
+            }
+            let props = ValueProps::UNBLOCKABLE.union(ValueProps::UNPOWERED);
+            let target = if player {
+                let hp = state.player.current_hp;
+                combat_loop::apply_damage_to_player(
+                    &mut state,
+                    CreatureRef::Nobody,
+                    1,
+                    props,
+                    None,
+                );
+                assert_eq!(state.player.current_hp, hp - 1);
+                state.player.creature_uid.unwrap()
+            } else {
+                let enemy = state.enemy_uids[0];
+                assert_eq!(
+                    damage::apply_damage(&mut state, CreatureRef::Nobody, enemy, 1, props, None),
+                    1
+                );
+                enemy
+            };
+            assert_eq!(state.creature_heal(target, 1), 1);
+            // Finish the damaged round, then nine untouched rounds.
+            for _ in 0..10 {
+                state.combat_log.hp_progress.finish_round();
+                assert!(!state.combat_log.hp_progress.stalled());
+            }
+            state.combat_log.hp_progress.finish_round();
+            assert!(state.combat_log.hp_progress.stalled());
+        }
+    }
+
+    #[test]
     fn duplicate_defends_and_a_lone_end_turn_are_policy_actions() {
         let _scope = build::Scope::enter(crate::BUILD);
         let mut rm = first_fight().run;

@@ -46,10 +46,17 @@ fn copy_tree(src: &Path, dst: &Path) {
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let src = source();
-    let patch = Path::new("player-input.patch").canonicalize().unwrap();
+    let patches = ["player-input.patch", "stalemate.patch"]
+        .map(|file| Path::new(file).canonicalize().unwrap());
     println!("cargo:rerun-if-env-changed=STS2_CORE_SOURCE");
     println!("cargo:rerun-if-changed={}", src.join("src").display());
-    for input in ["Cargo.toml", "build.rs", "src", "player-input.patch"] {
+    for input in [
+        "Cargo.toml",
+        "build.rs",
+        "src",
+        "player-input.patch",
+        "stalemate.patch",
+    ] {
         println!("cargo:rerun-if-changed={input}");
     }
     copy_tree(&src.join("src"), &out.join("src"));
@@ -59,7 +66,7 @@ fn main() {
             .env("GIT_CEILING_DIRECTORIES", out.parent().unwrap())
             .current_dir(&out)
             .arg("apply")
-            .arg(patch)
+            .args(patches)
             .status()
             .expect("git apply")
             .success(),
