@@ -243,6 +243,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "multispirenet"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "pyo3",
+ "rayon",
+ "serde_json",
+ "sts2-content",
+ "sts2-core",
+ "sts2-e2e",
+ "sts2-wire",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -575,20 +589,6 @@ dependencies = [
  "sts2-mcts",
  "sts2-srchash",
  "sts2-vocab",
-]
-
-[[package]]
-name = "sts2net"
-version = "0.1.0"
-dependencies = [
- "half",
- "pyo3",
- "rayon",
- "serde_json",
- "sts2-content",
- "sts2-core",
- "sts2-e2e",
- "sts2-wire",
 ]
 
 [[package]]

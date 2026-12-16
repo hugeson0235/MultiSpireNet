@@ -18,10 +18,10 @@ These are arithmetic scenarios. No RTX 6000 Ada throughput has been measured for
 
 ```bash
 # One shared model, measured aggregate rate
-sts2net estimate --single --devices 4 --rates 2500
+multispirenet estimate --single --devices 4 --rates 2500
 
 # Full comparison, hypothetical concurrent single-device rates for Small, Medium, Large
-sts2net estimate --devices 4 --rates 4000 2000 1000
+multispirenet estimate --devices 4 --rates 4000 2000 1000
 ```
 
 The second command schedules 21 separate jobs, longest first, on the least busy device. Its example rates give 37.6 days and about 3,403 busy GPU-hours. Different batch sizes, CPU contention or gradient synchronization costs can materially change either estimate.

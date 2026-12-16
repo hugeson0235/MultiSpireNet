@@ -7,7 +7,7 @@ import sys
 
 import pytest
 import torch
-from sts2net.training import load
+from multispirenet.training import load
 
 
 @pytest.mark.slow
@@ -22,7 +22,7 @@ def test_distributed_global_budget_and_resume(tmp_path):
                 "--standalone",
                 "--nproc-per-node=2",
                 "-m",
-                "sts2net",
+                "multispirenet",
                 "train",
                 "--device",
                 "cpu",

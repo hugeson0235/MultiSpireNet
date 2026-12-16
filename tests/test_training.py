@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from sts2net import _native
-from sts2net.experiment import Config, curriculum
-from sts2net.model import SIZES, Observation, Policy, collate
-from sts2net.ppo import gae
-from sts2net.training import Trainer, load, load_policy, train
+from multispirenet import _native
+from multispirenet.experiment import Config, curriculum
+from multispirenet.model import SIZES, Observation, Policy, collate
+from multispirenet.ppo import gae
+from multispirenet.training import Trainer, load, load_policy, train
 
 CPU = torch.device("cpu")
 
@@ -134,7 +134,7 @@ def test_exact_cpu_resume_with_unfinished_games(tmp_path, legacy):
 
 
 def test_resume_preserves_legacy_objective_and_new_plan_uses_bonuses(tmp_path):
-    from sts2net.cli import _run, parser
+    from multispirenet.cli import _run, parser
 
     old = Config(
         size="small", budget=144, groups=1, horizon=12, gamma=0.9999, encounter_rewards=False
@@ -173,7 +173,7 @@ def test_pause_does_not_replan_or_round_final_rollout(tmp_path: Path):
 
 
 def test_cli_ppo_options_apply_to_plan_training_and_resume(tmp_path):
-    from sts2net.cli import _run, parser
+    from multispirenet.cli import _run, parser
 
     args = [
         "--root",
@@ -249,7 +249,7 @@ def test_bfloat16_forward_retains_float32_policy_and_value():
 
 
 def test_kl_at_stop_reports_rejected_minibatch(monkeypatch):
-    from sts2net import ppo
+    from multispirenet import ppo
 
     class BinaryPolicy(torch.nn.Module):
         def __init__(self):

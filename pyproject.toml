@@ -3,7 +3,7 @@ requires = ["maturin==1.16.0"]
 build-backend = "maturin"
 
 [project]
-name = "sts2net"
+name = "multispirenet"
 version = "0.1.0"
 description = "Equal-budget PPO experiments on the Spire Mentor Rust simulator"
 requires-python = ">=3.11,<3.14"
@@ -15,10 +15,10 @@ cpu = ["torch==2.10.0"]
 cuda = ["torch==2.10.0"]
 
 [project.scripts]
-sts2net = "sts2net.cli:main"
+multispirenet = "multispirenet.cli:main"
 
 [tool.maturin]
-module-name = "sts2net._native"
+module-name = "multispirenet._native"
 python-source = "python"
 include = [{ path = "engine/**/*", format = "sdist" }]
 

@@ -134,5 +134,5 @@ The design asks how much other characters’ experience can compensate for sixfo
 [spirerl]: https://github.com/temper-zhong/SpireRL/blob/526cad08ba6ab00c08c52bbc82a921f4b11a46f8/README.md#L7-L28
 [balatro]: https://github.com/hugeson0235/BalatroNet/blob/3677172047d9e0473a38dcf5fd100642e8c4cacb/METHOD.md#L3-L35
 [jackdaw]: https://github.com/TylerFlar/jackdaw-balatro/blob/8a26e59a9675eb4bb63a3ae94ca9cf43f1e6e975/README.md#L10-L18
-[schedule]: ../python/sts2net/experiment.py
-[evaluator]: ../python/sts2net/evaluation.py
+[schedule]: ../python/multispirenet/experiment.py
+[evaluator]: ../python/multispirenet/evaluation.py

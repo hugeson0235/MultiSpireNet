@@ -18,7 +18,7 @@
 | 보상 | 층마다 한 번 지급. 일반 +0.01, 엘리트 +0.02, 보스 +0.10, 런 승리 +1.00 |
 | 행동 선택 | 학습은 정책 확률에 따라 샘플링, 평가는 가장 높은 점수의 행동 선택 |
 | 학습 단위 | 32그룹 × 6개 환경 × 128회 = 업데이트당 24,576회, 총 40,690회 업데이트 |
-| 실행 | 저장소의 명령어는 `sts2net`. CPU와 CUDA 지원. GPU 개수는 실험의 고정값에 포함하지 않음 |
+| 실행 | 저장소의 명령어는 `multispirenet`. CPU와 CUDA 지원. GPU 개수는 실험의 고정값에 포함하지 않음 |
 
 ## 2. 어떤 귀납적 편향이 남아 있나
 
@@ -83,7 +83,7 @@ Rust 어댑터는 [RunManager에서 받은 선택지](../src/prompts.rs)와 [전
 3. Pre-LayerNorm Transformer가 현재 관측과 모든 행동 토큰 사이에 양방향 어텐션을 적용한다. FFN 활성화 함수는 GELU다. 별도 순환 메모리는 없다.
 4. 정책 헤드는 각 행동 토큰에 같은 선형 함수를 적용하고 0으로 초기화한 행동 종류별 학습값을 더한다. 이 테이블의 128개 항목은 행동 종류를 나타낸다. 후보 전체에 softmax를 한 번 적용한다. 가치 헤드는 전역 토큰에서 기대 수익 하나를 예측한다.
 
-구현은 [model.py](../python/sts2net/model.py)에 있다. 전투와 비전투가 인코더, 가치 함수, 이득 추정 방식을 공유한다. 멀티플레이, 전문가 혼합, 지식 증류는 이번 실험에서 제외한다.
+구현은 [model.py](../python/multispirenet/model.py)에 있다. 전투와 비전투가 인코더, 가치 함수, 이득 추정 방식을 공유한다. 멀티플레이, 전문가 혼합, 지식 증류는 이번 실험에서 제외한다.
 
 ## 5. 보상과 PPO 학습
 
@@ -108,7 +108,7 @@ Rust 어댑터는 [RunManager에서 받은 선택지](../src/prompts.rs)와 [전
 
 롤아웃 한 번에 24,576개 결정을 새로 수집한다. 에폭당 96개 미니배치, 최대 288회 파라미터 갱신이다. 같은 데이터를 3번 최적화해도 결정 예산은 24,576회만 소모한다. 매 128회 결정 경계에서는 미완료 게임의 다음 상태 가치를 사용하고, 같은 캐릭터와 난이도가 배정되면 게임을 이어간다. 실제 승패가 결정된 경우에만 다음 게임으로 넘어가는 가치 전파를 끊는다.
 
-구현은 [보상과 게임 상태](../python/sts2net/simulator.py), [수집 및 최적화](../python/sts2net/ppo.py), [훈련과 체크포인트](../python/sts2net/training.py)에 있다.
+구현은 [보상과 게임 상태](../python/multispirenet/simulator.py), [수집 및 최적화](../python/multispirenet/ppo.py), [훈련과 체크포인트](../python/multispirenet/training.py)에 있다.
 
 ## 6. 커리큘럼과 동일 예산 비교
 
@@ -120,7 +120,7 @@ $$
 
 첫 그룹은 A0, 마지막 그룹은 A10이다. 중간 지점의 평균 난이도는 A5이며 그 시점에 A5가 뽑힐 확률은 약 24.61%다. 진도는 실력이나 승률과 무관하다. 전체 구간에서 각 레벨의 기대 비중은 약 9.09%다.
 
-범용 정책은 각 그룹에서 캐릭터마다 128회씩 배정한다. 전용 정책은 한 캐릭터로 768회를 전부 사용한다. [스케줄 생성기](../python/sts2net/experiment.py)가 학습 전에 결정하는 기본 시드 0의 배정량은 다음과 같다. 실제 훈련 성과는 이 표에 포함되지 않는다.
+범용 정책은 각 그룹에서 캐릭터마다 128회씩 배정한다. 전용 정책은 한 캐릭터로 768회를 전부 사용한다. [스케줄 생성기](../python/multispirenet/experiment.py)가 학습 전에 결정하는 기본 시드 0의 배정량은 다음과 같다. 실제 훈련 성과는 이 표에 포함되지 않는다.
 
 | 승천 | 정책당 결정 수 | 범용 정책의 캐릭터당 결정 수 |
 |---|---:|---:|
@@ -148,7 +148,7 @@ $$
 - **병렬 실행**은 Rayon 기반 Rust 배치와 PyO3, PyTorch를 사용한다. 여러 프로세스에서는 DDP가 그룹을 나누고 경사를 동기화한다. 전역 예산은 고정한다. 그룹 수, 업데이트당 그룹 수, 전역 미니배치가 프로세스 수로 나누어떨어져야 한다.
 - **복원**은 첫 업데이트, 기본 50회 간격, 정상 중단 시 저장한 `latest.pt`에서 진행한다. 시드와 행동 기록으로 미완료 런을 재생하고 관측 해시, 완료한 층 수, 엘리트와 보스 처치 수, 단계 수를 대조한다. 스키마 변경 전 체크포인트는 같은 v0.115.0에서도 당시 코드로만 평가·재개한다. 새 실험에는 새 디렉터리를 사용한다.
 
-[평가 구현](../python/sts2net/evaluation.py) · [실험 실행 예시](../README.md#train-one-large-generalist) · [행동별 회귀 테스트](../src/screen_tests.rs)
+[평가 구현](../python/multispirenet/evaluation.py) · [실험 실행 예시](../README.md#train-one-large-generalist) · [행동별 회귀 테스트](../src/screen_tests.rs)
 
 [damage]: https://github.com/tfriedel/spire-mentor/blob/afe80c52af115e71fb256d9357bad2a326ea2c2d/sts2-rs/crates/sts2-e2e/src/tokens.rs#L1116-L1177
 [incoming]: https://github.com/tfriedel/spire-mentor/blob/afe80c52af115e71fb256d9357bad2a326ea2c2d/sts2-rs/crates/sts2-e2e/src/sctx.rs#L692-L706

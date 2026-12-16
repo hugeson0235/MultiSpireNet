@@ -26,7 +26,7 @@ use sts2_e2e::{
 const BUILD: GameVersion = GameVersion::V0_115_0;
 type Start = (usize, i64, usize, u8, Vec<usize>);
 
-#[pyclass(frozen, get_all, module = "sts2net._native")]
+#[pyclass(frozen, get_all, module = "multispirenet._native")]
 struct Frame {
     data: Vec<u8>,
     choices: usize,
@@ -314,7 +314,7 @@ fn guarded(game: &mut Game, f: impl FnOnce(&mut Game) -> Result<Frame, String>) 
     })
 }
 
-#[pyclass(module = "sts2net._native")]
+#[pyclass(module = "multispirenet._native")]
 struct Batch {
     pool: rayon::ThreadPool,
     games: HashMap<usize, Box<Game>>,

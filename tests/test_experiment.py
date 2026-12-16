@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from sts2net.budget import project
-from sts2net.experiment import (
+from multispirenet.budget import project
+from multispirenet.experiment import (
     CHARACTERS,
     DEFAULT_BUDGET,
     POLICIES,
@@ -15,7 +15,7 @@ from sts2net.experiment import (
     plan,
     slots,
 )
-from sts2net.simulator import SEED_SPACE, Seeds
+from multispirenet.simulator import SEED_SPACE, Seeds
 
 
 def test_fresh_training_objective():

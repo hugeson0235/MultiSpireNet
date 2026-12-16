@@ -1,4 +1,4 @@
-"""Command line for planning, measuring, training and evaluating STS2Net."""
+"""Command line for planning, measuring, training and evaluating MultiSpireNet."""
 
 import argparse
 import json
@@ -38,7 +38,7 @@ def _model(parser):
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="sts2net")
+    root = argparse.ArgumentParser(prog="multispirenet")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("info", help="print simulator and runtime versions")
 

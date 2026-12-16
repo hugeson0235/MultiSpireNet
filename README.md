@@ -1,4 +1,4 @@
-# STS2Net
+# MultiSpireNet
 
 Train a Transformer with PPO on solo Slay the Spire 2 runs through [Spire Mentor's Rust simulator](https://github.com/tfriedel/spire-mentor/tree/afe80c52af115e71fb256d9357bad2a326ea2c2d). The adapter pins **game v0.115.0**. The default training command starts **one Large generalist** that plays all six characters. No trained weights are bundled.
 
@@ -28,7 +28,7 @@ Use Python 3.11–3.13, [uv](https://docs.astral.sh/uv/), Git, a C linker and [r
 # CPU development and inference
 uv sync --locked --extra cpu --extra dev
 source .venv/bin/activate
-sts2net info
+multispirenet info
 pytest -q
 ```
 
@@ -37,7 +37,7 @@ For training on a Linux NVIDIA host with a CUDA 12.8-compatible driver, select t
 ```bash
 uv sync --locked --extra cuda --extra dev
 source .venv/bin/activate
-sts2net info
+multispirenet info
 ```
 
 The CPU and CUDA extras are mutually exclusive. Commands below use the activated environment. Use `maturin develop --release --locked` after editing Rust. Run `cargo test --lib --release --locked`, `cargo clippy --release --locked --all-targets -- -D warnings`, `ruff check python tests` and `ruff format --check python tests` for additional checks.
@@ -47,11 +47,11 @@ The CPU and CUDA extras are mutually exclusive. Commands below use the activated
 Use a separate directory for smoke tests. This small run deliberately stops halfway, then resumes with the same schedule. The final evaluation plays one full game in each of the 66 character and difficulty combinations.
 
 ```bash
-sts2net train --root runs/v0.115.0/smoke --size small --budget 384 --groups 1 \
+multispirenet train --root runs/v0.115.0/smoke --size small --budget 384 --groups 1 \
   --horizon 32 --minibatch 96 --max-updates 1
-sts2net train --root runs/v0.115.0/smoke --size small --budget 384 --groups 1 \
+multispirenet train --root runs/v0.115.0/smoke --size small --budget 384 --groups 1 \
   --horizon 32 --minibatch 96 --resume
-sts2net eval runs/v0.115.0/smoke/small/generalist/latest.pt --device cpu \
+multispirenet eval runs/v0.115.0/smoke/small/generalist/latest.pt --device cpu \
   --games 1 --out runs/v0.115.0/smoke/results.json
 ```
 
@@ -60,7 +60,7 @@ sts2net eval runs/v0.115.0/smoke/small/generalist/latest.pt --device cpu \
 First measure throughput at the intended batch sizes. These commands use four visible GPUs on one machine. Each process owns its assigned games. PyTorch DistributedDataParallel synchronizes the policy updates. Each GPU collects eight complete groups per rollout. Global batches, budget and curriculum stay fixed. `--workers` and `--threads` apply **per process**. Adjust them to the host.
 
 ```bash
-torchrun --standalone --nproc-per-node=4 -m sts2net bench \
+torchrun --standalone --nproc-per-node=4 -m multispirenet bench \
   --device cuda --bf16 --size large --policy generalist \
   --groups 32 --horizon 128 --minibatch 256 --workers 4 --warmup 1 --updates 3
 ```
@@ -68,16 +68,16 @@ torchrun --standalone --nproc-per-node=4 -m sts2net bench \
 The benchmark is disposable. Use its aggregate `decisions_per_second` for time estimates. The following training example saves a checkpoint after two real updates, without changing the full-run interpolation. Remove `--max-updates 2` to start an uninterrupted run.
 
 ```bash
-sts2net plan --root runs/v0.115.0/large-0 --seed 0 --bf16
-torchrun --standalone --nproc-per-node=4 -m sts2net train \
+multispirenet plan --root runs/v0.115.0/large-0 --seed 0 --bf16
+torchrun --standalone --nproc-per-node=4 -m multispirenet train \
   --device cuda --bf16 --size large --policy generalist \
   --root runs/v0.115.0/large-0 --seed 0 --workers 4 --max-updates 2
-torchrun --standalone --nproc-per-node=4 -m sts2net train \
+torchrun --standalone --nproc-per-node=4 -m multispirenet train \
   --device cuda --bf16 --size large --policy generalist \
   --root runs/v0.115.0/large-0 --seed 0 --workers 4 --resume
 ```
 
-For one GPU, replace the torchrun prefix through `-m sts2net` with `sts2net`. Use a fresh directory for each experiment. For multiple processes, the total groups, groups per rollout and global minibatch must all divide evenly among the processes. The optional `--bf16` uses mixed precision in the Transformer. Log probabilities, GAE and losses stay in float32.
+For one GPU, replace the torchrun prefix through `-m multispirenet` with `multispirenet`. Use a fresh directory for each experiment. For multiple processes, the total groups, groups per rollout and global minibatch must all divide evenly among the processes. The optional `--bf16` uses mixed precision in the Transformer. Log probabilities, GAE and losses stay in float32.
 
 To run the [PPO stability experiment](experiments/ppo_stability.md) settings from scratch, use a new root and pass `--lr 1e-6 --minibatch 512 --entropy-coef 0.002` to both `plan` and `train`. Repeat these options when resuming. Omitting the options selects the original defaults of 1e-4, 256 and 0.002.
 
@@ -96,7 +96,7 @@ Resume with the same reward coefficients, build, options, process count, device 
 ## Evaluate and compare
 
 ```bash
-sts2net eval runs/v0.115.0/large-0/large/generalist/latest.pt --device cpu \
+multispirenet eval runs/v0.115.0/large-0/large/generalist/latest.pt --device cpu \
   --games 100 --seed 42 --out runs/v0.115.0/large-0/generalist.json
 ```
 
@@ -105,7 +105,7 @@ Here `--games 100` means **100 held-out seeds per cell**, or 6,600 games for a g
 To compare with specialists, train and evaluate `ironclad`, `silent`, `defect`, `regent`, `necrobinder` and `fool` with the same root, size and settings. Change only `--policy` and the evaluation output name. Combine the seven evaluation reports for one model size and training seed.
 
 ```bash
-sts2net compare runs/v0.115.0/large-0/{ironclad,silent,defect,regent,necrobinder,fool,generalist}.json \
+multispirenet compare runs/v0.115.0/large-0/{ironclad,silent,defect,regent,necrobinder,fool,generalist}.json \
   --out runs/v0.115.0/large-0/paired.json
 ```
 

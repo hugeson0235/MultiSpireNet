@@ -2,10 +2,10 @@ from collections import Counter
 
 import numpy as np
 import pytest
-from sts2net import _native
-from sts2net.experiment import CHARACTERS, ENGINE
-from sts2net.model import Observation
-from sts2net.simulator import Games, reward
+from multispirenet import _native
+from multispirenet.experiment import CHARACTERS, ENGINE
+from multispirenet.model import Observation
+from multispirenet.simulator import Games, reward
 
 
 def test_real_engine_all_66_settings():

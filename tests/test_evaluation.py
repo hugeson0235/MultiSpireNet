@@ -4,10 +4,10 @@ from itertools import product
 
 import pytest
 import torch
-from sts2net import _native
-from sts2net.evaluation import compare, evaluate, panel, summarize
-from sts2net.experiment import ENGINE, POLICIES, Config, curriculum
-from sts2net.training import Trainer
+from multispirenet import _native
+from multispirenet.evaluation import compare, evaluate, panel, summarize
+from multispirenet.experiment import ENGINE, POLICIES, Config, curriculum
+from multispirenet.training import Trainer
 
 
 def test_greedy_evaluation_plays_through_terminal_states(tmp_path):

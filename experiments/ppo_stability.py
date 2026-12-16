@@ -13,10 +13,10 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from sts2net.experiment import Config, curriculum
-from sts2net.model import collate
-from sts2net.ppo import collect, optimize
-from sts2net.training import Trainer, load
+from multispirenet.experiment import Config, curriculum
+from multispirenet.model import collate
+from multispirenet.ppo import collect, optimize
+from multispirenet.training import Trainer, load
 from torch.distributions import Categorical, kl_divergence
 
 # Learning rate, minibatch size, entropy coefficient. The first three

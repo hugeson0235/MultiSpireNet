@@ -1,4 +1,4 @@
-# STS2Net experiment specification
+# MultiSpireNet experiment specification
 
 [한국어 상세 명세](docs/specification.ko.md) · [Run instructions](README.md) · [Related work](docs/related-work.md)
 
@@ -118,7 +118,7 @@ One learned policy answers every player prompt. The strongest remaining game-spe
 | [Map inputs][map-inputs] | Each route can carry eight statistics, including minimum and maximum numbers of elites and rest sites. The encoder includes up to 40 reachable map nodes. This limit applies to map observations only. |
 | [Event inputs][event-inputs] | Available previews summarize changes in gold, HP, maximum HP and gains or losses of relics, potions and cards. The tokenizer masks extra gains from a rolled relic. The policy receives no ranking of the options. |
 | [Compression][deck-inputs] | The noncombat deck groups matching cards with a count. Some card bundles expose just the first card and bundle size. The generic position feature saturates at 63. Separate action indices can therefore have similar or identical features. |
-| [Action distribution](python/sts2net/model.py) | With five equal logits in the two-card example, the two ways to hit one target have a combined probability of 40%, and End Turn has 20%. Greedy evaluation takes the first maximum on a tie. |
+| [Action distribution](python/multispirenet/model.py) | With five equal logits in the two-card example, the two ways to hit one target have a combined probability of 40%, and End Turn has 20%. Greedy evaluation takes the first maximum on a tie. |
 | Objective and sampling | A regular, elite or nonfinal boss floor pays 1%, 2% or 10% of the winning floor reward respectively. A longer loss can earn more than a shorter loss. Starting at A0, balancing characters and counting every prompt determine which examples receive training time. |
 
 The [feature filter](src/features.rs) excludes the privileged stream, legacy RL2 summaries, future intent forecasts, tactical killability, simulated end-turn HP loss and three death-related estimates. These exclusions do not remove the current-turn arithmetic above. The effect of any retained feature on win rate is unknown without a controlled comparison.
@@ -138,9 +138,9 @@ The [feature filter](src/features.rs) excludes the privileged stream, legacy RL2
 
 Small, Medium and Large have 1,242,241, 4,015,745 and 26,097,793 trainable parameters respectively. Each visible entity starts as a 64-dimensional sum of categorical embeddings and weighted numeric features. The encoder applies a signed log transform to the simulator’s continuous feature columns. Board counters, tile offsets and potion slot numbers use their original scale. Project this sum to model width, then apply the shared pre-LayerNorm entity Transformer. Include learned character and Ascension embeddings in the global token. Encode player-visible resources, cards, enemies, powers, items, map and room options. Exclude hidden draw order, future random outcomes, simulator seeds and strategic recommendations.
 
-The [model](python/sts2net/model.py) uses a 13,038-row embedding table. The encoder applies bidirectional self-attention to the current observation, including its action tokens. Position information comes from explicit features such as hand slots and map coordinates. Each block uses a GELU feed-forward layer with four times the model width. There is no recurrent state.
+The [model](python/multispirenet/model.py) uses a 13,038-row embedding table. The encoder applies bidirectional self-attention to the current observation, including its action tokens. Position information comes from explicit features such as hand slots and map coordinates. Each block uses a GELU feed-forward layer with four times the model width. There is no recurrent state.
 
-The actor applies a shared linear score to each action token and adds a learned per-action-kind scalar initialized to zero. The 128 entries in this bias table index action types. A single softmax covers every legal candidate. [Training](python/sts2net/ppo.py) samples from this distribution, while [evaluation](python/sts2net/evaluation.py) takes its argmax. The critic reads the global token. Use one GAE stream across combat and strategic decisions. The current study excludes auxiliary losses, distillation, multiplayer, tree search and mixtures of experts.
+The actor applies a shared linear score to each action token and adds a learned per-action-kind scalar initialized to zero. The 128 entries in this bias table index action types. A single softmax covers every legal candidate. [Training](python/multispirenet/ppo.py) samples from this distribution, while [evaluation](python/multispirenet/evaluation.py) takes its argmax. The critic reads the global token. Use one GAE stream across combat and strategic decisions. The current study excludes auxiliary losses, distillation, multiplayer, tree search and mixtures of experts.
 
 | PPO-Clip setting | Value |
 |---|---:|
