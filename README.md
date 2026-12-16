@@ -93,6 +93,24 @@ For long observations on a memory-limited GPU, add `--checkpoint-tokens 65536` t
 
 Resume with the same reward coefficients, build, options, process count, device type, PyTorch thread count and package versions. Start a fresh run directory for the `public-bags-v2/player-actions-v3` schema. Checkpoints with an earlier engine or schema require their original code for evaluation or resume. CUDA kernels may vary numerically. Evaluation can load a CUDA checkpoint on CPU.
 
+## Track training
+
+Run the [dashboard](tools/dashboard.py) in a separate terminal on the training machine. Pass the policy directory containing `metrics.jsonl`. Python’s standard library is sufficient. The dashboard reads the log, checks the checkpoint timestamp and samples GPU 0 with `nvidia-smi` when available.
+
+```bash
+python tools/dashboard.py runs/v0.115.0/large-0/large/generalist --port 6006
+```
+
+Open [the live dashboard](http://127.0.0.1:6006/) on that machine. For a remote job, run the following command on your own computer with your usual SSH destination, then open the same link. Leave the SSH connection open while viewing.
+
+```bash
+ssh -N -L 127.0.0.1:6006:127.0.0.1:6006 user@training-host
+```
+
+The dashboard listens on loopback and refreshes every 10 seconds. It also writes a self-contained `progress.html` in the policy directory. Reopen the file for a newer snapshot. Add `--once` to generate a single snapshot without starting a server.
+
+The chart shows individual updates and a trailing 10-update mean. For mean floor, divide the sum of `episode_floors` by the sum of `episodes` across the window. This counts every floor cleared in a game that ended in the window, including floors cleared during earlier updates. Game length uses `episode_decisions` the same way. Both include combat stalemates. Win rate uses wins and losses only. Older logs without complete episode statistics show a dash for those metrics. The ETA uses up to 100 recent update intervals and includes checkpoint time. All performance numbers here come from training games. Use held-out evaluation for comparisons between policies.
+
 ## Evaluate and compare
 
 ```bash

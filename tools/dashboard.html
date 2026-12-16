@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MultiSpireNet · Training</title>
+<style>
+:root {font:15px/1.45 system-ui,sans-serif;color:#182b39;background:#f2f6f8;--muted:#516777;--line:#dde6ea;--green:#007667}
+* {box-sizing:border-box}
+body,p,h1,h2 {margin:0}
+body {font-variant-numeric:tabular-nums}
+main,header>div {width:min(1170px,94%);margin:auto}
+header {background:#142d3a;color:white}
+header>div,.row,.legend,.on {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header>div {padding:17px 0}
+header b {font-size:18px;letter-spacing:-.5px}
+header small {color:#c3d6dd}
+#status {margin-left:auto;color:#95f1cd;font-weight:600;font-size:14px}
+#status.warn {color:#ffd790}
+#status:before {content:"";display:inline-block;width:8px;height:8px;margin-right:8px;background:currentColor;border-radius:50%}
+main {padding:25px 0}
+h1 {font-size:clamp(19px,2.3vw,27px);letter-spacing:-.6px;overflow-wrap:anywhere}
+h2 {font-size:16px;margin-bottom:12px}
+.row {justify-content:space-between}
+small,.legend,footer {font-size:13px;color:var(--muted)}
+.grid {display:grid;gap:15px;margin-top:16px}
+.cards {grid-template-columns:1.3fr 1fr 1fr 1.05fr}
+.charts {grid-template-columns:minmax(0,2.25fr) minmax(250px,1fr)}
+.details {grid-template-columns:repeat(3,minmax(0,1fr))}
+section {padding:19px 20px;background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 2px 4px #20364205;min-width:0}
+label,.label {display:block;font-size:13px;font-weight:600;color:var(--muted)}
+strong {display:block;font-size:clamp(23px,2.35vw,31px);letter-spacing:-.9px;line-height:1.32;margin:4px 0}
+.track {height:5px;margin:10px 0 2px;background:#eaf0f3;border-radius:4px}
+#bar {height:100%;background:#03977d;border-radius:4px}
+select {font:inherit;font-size:14px;color:inherit;border:1px solid #ccdae1;padding:7px 8px;background:white;border-radius:7px;cursor:pointer}
+#metric {font-weight:650;font-size:17px}
+#value {color:var(--green);font-size:32px}
+#chart {position:relative;min-width:0;margin:8px 0;touch-action:pan-y}
+svg {display:block}
+#plot {width:100%;height:242px;overflow:visible}
+#plot text {font:12px system-ui;fill:var(--muted)}
+#tip {position:absolute;top:6px;background:#142d3af5;color:#fff;font-size:12px;white-space:pre;pointer-events:none;border-radius:7px;padding:10px 12px;line-height:1.65}
+.legend span:before {display:inline-block;content:"";width:19px;height:3px;background:var(--green);vertical-align:middle;margin-right:6px;border-radius:2px}
+.legend span+span:before {background:#a3b8cc}
+dl {margin:0}
+dl>div {display:flex;gap:8px;justify-content:space-between;border-bottom:1px solid #edf1f4;padding:8px 0}
+dl>div:last-child {border-bottom:none}
+dd {margin:0;text-align:right;font-weight:600}
+dt {color:var(--muted)}
+.details dl {font-size:14px}
+footer {padding:18px 0}
+[hidden] {display:none!important}
+@media(max-width:960px) {
+ .cards,.details {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .charts {grid-template-columns:1fr}
+ .details section:last-child {grid-column:1/-1}
+}
+@media(max-width:580px) {
+ .grid {gap:9px;margin-top:9px}
+ section {padding:13px}
+ .details {grid-template-columns:1fr}
+ header small {display:none}
+ header>div {gap:7px}
+ header b {font-size:16px}
+ #status {font-size:12px}
+ .row {gap:7px}
+ small {font-size:12px}
+ #metric,select {font-size:13px;padding:6px 4px}
+ #plot {height:210px}
+ #value {font-size:27px}
+}
+</style>
+<header><div>
+<svg width="28" height="27" viewBox="0 0 28 27" aria-hidden="true"><path d="M0 25V17H6V25M10 25V10H16V25M20 25V2H26V25" fill="#6ce3be"/></svg>
+<b>MultiSpireNet</b><small>Training monitor</small><span id="status" role="status"></span>
+</div></header>
+<main>
+<div class="row"><div><h1 id="name">Training</h1><small id="run"></small></div><small id="stamp"></small></div>
+<p id="waiting">Waiting for the first completed update.</p>
+<div id="board" hidden>
+<div class="grid cards">
+<section><div class="row"><span class="label">Decisions</span><b id="pct"></b></div><strong id="decisions"></strong><small id="budget"></small><div class="track"><div id="bar"></div></div></section>
+<section><span class="label">Decisions / second</span><strong id="speed"></strong><small id="average"></small></section>
+<section><span class="label">Estimated time left</span><strong id="eta"></strong><small id="etaBasis"></small></section>
+<section><span class="label" id="gpuName">GPU utilization</span><strong id="gpu"></strong><small id="memory"></small></section>
+</div>
+<div class="grid charts">
+<section>
+<div class="row">
+<select id="metric" aria-label="Chart metric">
+<option>Mean floor</option><option>Game length</option><option>Win rate</option>
+<option>Decisions / sec</option><option>Approximate KL</option><option>Policy entropy</option>
+</select>
+<select id="range" aria-label="Chart range"><option value="0">Full run</option><option value="200">Last 200 updates</option><option value="50">Last 50 updates</option></select>
+</div>
+<div class="row"><div class="on"><strong id="value"></strong><small id="comparison"></small></div>
+<div class="legend"><span id="smooth"></span><span>Per update</span></div></div>
+<div id="chart">
+<svg id="plot" role="img" aria-label="Training metric by update"></svg>
+<div id="tip" hidden></div>
+</div>
+<small id="explain"></small>
+</section>
+<section><h2>Training games</h2><dl id="games"></dl></section>
+</div>
+<div class="grid details">
+<section><h2>Latest PPO update</h2><dl id="ppo"></dl></section>
+<section><h2>Run settings</h2><dl id="config"></dl></section>
+<section><h2 id="rewardTitle">Rewards</h2><dl id="rewards"></dl></section>
+</div>
+</div>
+<footer class="row"><span id="save"></span><span id="refresh"></span></footer>
+</main>
+<script>
+"use strict";
+let data = /*RUN_DATA*/;
+const byId = id => document.getElementById(id);
+const write = (id, text) => byId(id).textContent = text;
+const fmt = (n, digits = 0) => n == null ? "—" : n.toLocaleString("en-US", {
+  minimumFractionDigits: digits, maximumFractionDigits: digits
+});
+const date = seconds => seconds ? new Date(seconds * 1000).toLocaleString() : "—";
+const online = data.live === true;
+function duration(s) {
+  if (s == null) return "—";
+  const m = Math.ceil(s / 60), h = Math.floor(m / 60);
+  return h >= 24 ? Math.floor(h / 24) + "d " + h % 24 + "h" : h + "h " + m % 60 + "m";
+}
+function table(id, rows) {
+  byId(id).replaceChildren(...rows.map(([name, value]) => {
+    const row = document.createElement("div");
+    for (const [tag, text] of [["dt",name],["dd",value]]) {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      row.append(element);
+    }
+    return row;
+  }));
+}
+const descriptions = [
+  "Cleared floors per game ending in the window, including stalemates. Each game has equal weight.",
+  "Decisions per game ending in the window, including earlier rollouts.",
+  "Wins divided by wins plus losses. Stalemates are excluded.",
+  "Decisions divided by rollout and optimization time. Checkpoint time is excluded.",
+  "Mean approximate KL of accepted minibatches. A rejected minibatch is shown separately below.",
+  "Average policy entropy in nats over accepted minibatches."
+];
+function metricText(n, k) {
+  if (n == null) return "—";
+  if (k === 4 && n > 0 && n < 0.00001) return n.toExponential(1);
+  return fmt(n, [2,1,2,0,6,3][k]) + (k === 2 ? "%" : "");
+}
+function draw() {
+  if (!data.last) return;
+  const plot = byId("plot"), tip = byId("tip");
+  plot.replaceChildren();
+  tip.hidden = true;
+  const k = byId("metric").selectedIndex;
+  const range = Number(byId("range").value);
+  const points = range ? data.points.slice(-range) : data.points;
+  const first = points[0][0], latest = points.at(-1);
+  const values = points.flatMap(p => [p[2][k],p[3][k]]).filter(Number.isFinite);
+  const label = v => metricText(v,k);
+  const windowSize = Math.min(data.window,data.last.update);
+  write("smooth", windowSize + "-update mean");
+  write("value", label(latest[3][k]));
+  write("comparison", "Run mean " + label(data.overall[k]));
+  const sampling = !range && data.stride > 1 ? " Full history is sampled. Recent ranges show every update." : "";
+  write("explain", "By training update. " + descriptions[k] + sampling);
+  const w = plot.clientWidth, h = plot.clientHeight;
+  const left = k === 4 ? 76 : 52, right = w - 20, top = 14, bottom = h - 32;
+  function svg(tag, attributes, text) {
+    const item = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key,val] of Object.entries(attributes)) item.setAttribute(key,val);
+    if (text != null) item.textContent = text;
+    plot.append(item);
+    return item;
+  }
+  if (!values.length) {
+    svg("text",{x: w/2, y:h/2, "text-anchor":"middle"},"No data in this range");
+    plot.onpointermove = null;
+    return;
+  }
+  const min = Math.min(...values), max = Math.max(...values);
+  const pad = (max-min)*0.13 || Math.abs(max)*0.05 || 1;
+  const low = Math.max(0,min-pad), high = max+pad;
+  const x = p => left+(right-left)*(p[0]-first)/Math.max(1,latest[0]-first);
+  const y = v => bottom-(bottom-top)*(v-low)/(high-low);
+  for (let i=0; i<=4; i++) {
+    const v = low+(high-low)*i/4;
+    svg("line",{x1:left,x2:right,y1:y(v),y2:y(v),stroke:"#dfe8ed"});
+    svg("text",{x:left-9,y:y(v)+4,"text-anchor":"end"},label(v));
+  }
+  const ticks = Math.min(points.length, w<440 ? 3 : 6);
+  for (let i=0;i<ticks;i++) {
+    const p = points[Math.round((points.length-1)*i/Math.max(1,ticks-1))];
+    svg("text",{x:x(p),y:bottom+22,"text-anchor":"middle"},fmt(p[0]));
+  }
+  for (const j of [2,3]) {
+    let d="", move=true;
+    const color = j===3?"#007667":"#a3b8cc";
+    for (const p of points) {
+      const v = p[j][k];
+      if (v == null) { move = true; continue; }
+      d += (move?"M":"L")+x(p).toFixed(2)+","+y(v).toFixed(2);
+      move=false;
+      if (points.length<30) svg("circle",{cx:x(p),cy:y(v),r:2,fill:color});
+    }
+    svg("path",{d,stroke:color,"stroke-width":j===3?2.8:1.5,"stroke-linejoin":"round",fill:"none"});
+    if (j===3 && latest[j][k]!=null) {
+      svg("circle",{cx:x(latest),cy:y(latest[j][k]),r:5,fill:color,stroke:"white","stroke-width":2});
+    }
+  }
+  const cursor = svg("line",{y1:top,y2:bottom,stroke:"#758d9b","stroke-dasharray":"4 3",visibility:"hidden"});
+  plot.onpointermove = e => {
+    const pos = e.clientX-plot.getBoundingClientRect().left;
+    const p = points.reduce((a,b)=> Math.abs(x(a)-pos)<Math.abs(x(b)-pos)?a:b);
+    cursor.setAttribute("x1",x(p));
+    cursor.setAttribute("x2",x(p));
+    cursor.setAttribute("visibility","visible");
+    tip.textContent = "Update " + fmt(p[0]) + "\n" + fmt(p[1]) + " decisions\nThis update   " + label(p[2][k]) + "\nRolling mean   " + label(p[3][k]);
+    tip.hidden = false;
+    tip.style.left = Math.max(0, x(p)+tip.offsetWidth+12>w ? x(p)-tip.offsetWidth-12 : x(p)+12)+"px";
+  };
+  plot.onpointerleave = () => {
+    cursor.setAttribute("visibility","hidden");
+    tip.hidden = true;
+  };
+}
+function display() {
+  const {last:r, config:c, counts:t, overall:m} = data;
+  write("name",data.size[0].toUpperCase()+data.size.slice(1)+" "+data.policy);
+  write("run",data.run);
+  write("save","Last checkpoint  ·  " + date(data.checkpoint));
+  write("refresh",online ? "Auto-refresh every 10 seconds" : "Snapshot generated " + date(data.generated) + " · Reopen for updates");
+  byId("waiting").hidden=!!r;
+  byId("board").hidden=!r;
+  if (!r) {
+    write("status","Waiting");
+    return;
+  }
+  const complete = r.decisions>=r.budget;
+  const delayed = r.timestamp && data.generated-r.timestamp>120;
+  write("status",!online ? "Snapshot" : complete ? "Complete" : delayed ? "No recent update" : r.timestamp ? "Training" : "Monitoring");
+  byId("status").classList.toggle("warn", online && delayed && !complete);
+  write("stamp","Update " + fmt(r.update) + " / " + fmt(data.updates) + "  ·  " + date(r.timestamp));
+  const pct = 100*r.decisions/r.budget;
+  write("pct",fmt(pct,pct<1 ? 3 : 2)+"%");
+  write("decisions",fmt(r.decisions));
+  write("budget","of " + fmt(r.budget) + " planned");
+  byId("bar").style.width = pct+"%";
+  write("speed",fmt(data.points.at(-1)[3][3]));
+  write("average",fmt(r.mean_decisions_per_second) + " run average");
+  write("eta",complete?"Complete":delayed?"—":duration(data.eta_seconds));
+  write("etaBasis",r.timestamp && r.update>1 ? "Recent wall-clock pace" : "Average training pace");
+  const gpu = data.gpu[0];
+  if (gpu) {
+    write("gpuName",gpu[0]+(data.gpu.length>1?" · GPU 0":""));
+    write("gpu",Number.isFinite(+gpu[1]) ? gpu[1]+"%" : "—");
+    write("memory", Number.isFinite(+gpu[2]) && Number.isFinite(+gpu[3]) ?
+      fmt(gpu[2]/1024,1) + " of " + fmt(gpu[3]/1024,1) + " GiB VRAM" : "VRAM unavailable");
+  } else {
+    write("gpuName","GPU utilization");
+    write("gpu","—");
+    write("memory","Telemetry unavailable");
+  }
+  table("games",[
+    ["Games ended",fmt(t.episodes)],["Mean floor",metricText(m[0],0)],
+    ["Decisions / game",metricText(m[1],1)],["Elite defeats",fmt(t.elites)],
+    ["Boss defeats",fmt(t.bosses)],["Victories",fmt(t.wins)],["Win rate",metricText(m[2],2)],
+    ["Combat stalemates",fmt(t.stalemates)],["KL early stops",fmt(t.kl_stop)]
+  ]);
+  table("ppo",[
+    ["Approx. KL",metricText(r.approx_kl,4)],["KL at stop",metricText(r.kl_at_stop,4)],
+    ["Entropy",fmt(r.entropy,4)],["Value loss",fmt(r.value_loss,6)],
+    ["Policy loss",fmt(r.policy_loss,6)],["Optimizer samples",fmt(r.optimizer_samples)]
+  ]);
+  table("config",[
+    ["Discount γ",c.gamma],["GAE λ",c.gae_lambda],["Learning rate",c.lr.toExponential()],
+    ["Minibatch",c.minibatch],["Target KL",c.target_kl],["Seed",c.seed]
+  ]);
+  const exclusive = data.rule === "highest_per_floor";
+  write("rewardTitle", exclusive ? "One reward per cleared floor" : "Additive rewards");
+  const labels = {floor:exclusive?"Regular":"Floor",elite:"Elite",boss:"Boss",win:"Victory"};
+  const rewards = Object.entries(data.rewards).map(([k,v])=>[labels[k] || k,"+"+fmt(v,2)]);
+  if (r.reward_cents != null) rewards.push(["Last rollout total",fmt(r.reward_cents/100,2)]);
+  rewards.push(["Training time",duration(r.train_seconds)]);
+  table("rewards",rewards);
+  draw();
+}
+byId("metric").onchange=byId("range").onchange=draw;
+window.addEventListener("resize",draw);
+display();
+async function poll() {
+  try {
+    const response = await fetch("/data.json",{cache:"no-store",signal:AbortSignal.timeout(8000)});
+    if (!response.ok) throw Error("Unavailable");
+    data = await response.json();
+    display();
+  } catch {
+    write("status","Disconnected");
+    byId("status").classList.add("warn");
+  }
+}
+if (online) setInterval(poll,10000);
+</script>
+</html>
